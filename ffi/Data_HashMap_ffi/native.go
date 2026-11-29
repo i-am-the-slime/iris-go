@@ -137,6 +137,12 @@ func NativeLookup[K Key, V, R any](nothing R, just func(V) R, _ any, key K, _ an
 	return nothing
 }
 
+// NativeGet is NativeLookup as Go spells a lookup: the value at the key and whether there is one,
+// with no Maybe built around it.
+func NativeGet[K Key, V any](_ any, key K, _ any, m Native[K, V]) (V, bool) {
+	return m.get(key)
+}
+
 func NativeInsert[K Key, V any](_ any, _ any, key K, value V, m Native[K, V]) Native[K, V] {
 	return fromTrie(m.persistent().insertWith(equalKeys, hashKey, nil, key, hashKey(key), value, 0))
 }
