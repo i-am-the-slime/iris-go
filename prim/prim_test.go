@@ -189,3 +189,34 @@ func TestExistsCaseDispatchesOnThePayloadWitness(t *testing.T) {
 	}
 }
 
+func TestIntParsingAgreesWithStrconvOnEveryRadix(t *testing.T) {
+	inputs := []string{"", "+", "-", "+-1", "--1", "0", "-0", "+0", "7", "+7", "-7", "007", "z", "Z", "zz", "-ZZ", "10", "1a", "1A", "a1", "ff", "FF", "-ff", "g", "1_0", "0x1f", "0b1", " 1", "1 ", "1.5", "1e3", "é", "١", "9223372036854775807", "9223372036854775808", "-9223372036854775808", "-9223372036854775809", "7fffffffffffffff", "8000000000000000", "-8000000000000000", "1111111111111111111111111111111111111111111111111111111111111111", "zzzzzzzzzzzzz", "3w5e11264sgsf", "3w5e11264sgsg"}
+	for radix := 2; radix <= 36; radix++ {
+		for _, s := range inputs {
+			want, err := strconv.ParseInt(s, radix, strconv.IntSize)
+			got, found := IntFromStringAs(radix, s)
+			if found != (err == nil) || (found && got != int(want)) {
+				t.Errorf("fromStringAs %d %q = %d, %v, want %d, %v", radix, s, got, found, want, err == nil)
+			}
+		}
+	}
+}
+
+func TestIntParsingFailsWithoutAllocatingOnText(t *testing.T) {
+	for _, s := range []string{"GET", "-", "", "12a", "/index.html", "1.5"} {
+		if allocations := testing.AllocsPerRun(100, func() { IntFromStringAs(10, s) }); allocations != 0 {
+			t.Errorf("fromString %q allocates %v times", s, allocations)
+		}
+	}
+}
+
+func BenchmarkIntFromString(b *testing.B) {
+	for _, c := range []struct{ name, text string }{{"number", "-1234567"}, {"word", "Mozilla/5.0"}, {"almost", "12345x"}} {
+		b.Run(c.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				IntFromStringAs(10, c.text)
+			}
+		})
+	}
+}

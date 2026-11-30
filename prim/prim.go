@@ -100,13 +100,78 @@ func IntFromNumber(n float64) (int, bool) {
 	return int(n), true
 }
 
+// IntFromStringAs is Data.Int.fromStringAs: an optional '+' or '-' and one or
+// more ASCII digits or letters below the radix, in either case, kept when the
+// value fits an Int. It reads the text itself rather than with strconv, which
+// allocates a *NumError for every failure: words that are no numbers cost
+// nothing.
 func IntFromStringAs(radix int, s string) (int, bool) {
-	if radix == 10 {
-		n, err := strconv.Atoi(s)
-		return n, err == nil
+	if radix < 2 || radix > 36 {
+		return 0, false
 	}
-	n, err := strconv.ParseInt(s, radix, strconv.IntSize)
-	return int(n), err == nil
+	digits := s
+	negative := false
+	if len(digits) > 0 && (digits[0] == '+' || digits[0] == '-') {
+		negative = digits[0] == '-'
+		digits = digits[1:]
+	}
+	if len(digits) == 0 {
+		return 0, false
+	}
+	if radix == 10 && len(digits) < 19 {
+		return shortDecimal(negative, digits)
+	}
+	limit := uint64(1) << (strconv.IntSize - 1)
+	if !negative {
+		limit--
+	}
+	base := uint64(radix)
+	cutoff := limit / base
+	var magnitude uint64
+	for index := 0; index < len(digits); index++ {
+		digit := uint64(digitValue(digits[index]))
+		if digit >= base || magnitude > cutoff {
+			return 0, false
+		}
+		magnitude *= base
+		if magnitude > limit-digit {
+			return 0, false
+		}
+		magnitude += digit
+	}
+	if negative {
+		return int(-magnitude), true
+	}
+	return int(magnitude), true
+}
+
+// shortDecimal reads fewer than 19 decimal digits, which cannot overflow an int64.
+func shortDecimal(negative bool, digits string) (int, bool) {
+	magnitude := 0
+	for index := 0; index < len(digits); index++ {
+		digit := digits[index] - '0'
+		if digit > 9 {
+			return 0, false
+		}
+		magnitude = magnitude*10 + int(digit)
+	}
+	if negative {
+		return -magnitude, true
+	}
+	return magnitude, true
+}
+
+func digitValue(c byte) int {
+	switch {
+	case '0' <= c && c <= '9':
+		return int(c - '0')
+	case 'a' <= c && c <= 'z':
+		return int(c-'a') + 10
+	case 'A' <= c && c <= 'Z':
+		return int(c-'A') + 10
+	default:
+		return 36
+	}
 }
 
 func EffectPure[A any](value A) func() A {
