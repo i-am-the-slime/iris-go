@@ -20,6 +20,13 @@
 //
 // Go code that runs on a goroutine of its own never holds the baton. It takes
 // a turn with Turn to run PureScript code, as Go.IO's liftEffect does.
+//
+// Turns line up on a sync.Mutex of their own before they ask for the baton,
+// so at most one of them waits in the queue. A busy server's request
+// goroutines thus contend the way Go code contends for a lock: a goroutine
+// that is running takes the next turn at once, instead of the baton being
+// handed to a parked goroutine that has to be scheduled first, and the
+// mutex's starvation mode keeps a waiting turn from being overtaken for long.
 package eventloop
 
 import (
@@ -43,6 +50,10 @@ type scheduler struct {
 	// in JavaScript they belong to later turns of the event loop.
 	postponed []chan struct{}
 }
+
+// detached is the drainer of a drain that a fiber started by Enter: nobody
+// waits for its end, so the postponed goroutines run next.
+var detached = NewWake()
 
 // draining is whether the baton holder runs inside a drain of Aff's
 // scheduler, as every resumed fiber does. Only the baton holder reads or
@@ -82,6 +93,10 @@ func Draining() bool {
 // Release gives the baton to the next ready goroutine, or frees it.
 func Release() {
 	loop.mu.Lock()
+	if entered != nil && loop.holder == entered {
+		entered = nil
+		defer turns.Unlock()
+	}
 	if len(loop.queue) > 0 {
 		next := loop.queue[0]
 		loop.queue = loop.queue[1:]
@@ -95,6 +110,11 @@ func Release() {
 		loop.drainer = nil
 		loop.queue = loop.postponed
 		loop.postponed = nil
+		if next == detached {
+			loop.mu.Unlock()
+			Release()
+			return
+		}
 		loop.holder = next
 		loop.mu.Unlock()
 		next <- struct{}{}
@@ -102,7 +122,7 @@ func Release() {
 	}
 	loop.held = false
 	loop.holder = nil
-	loop.idle.Broadcast()
+	announceIdleLocked()
 	loop.mu.Unlock()
 }
 
@@ -187,14 +207,41 @@ func Turn(callback func()) {
 		callback()
 		return
 	}
-	wake := NewWake()
-	Schedule(wake)
-	<-wake
+	turns.Lock()
+	defer turns.Unlock()
+	acquireForTurn()
+	defer Release()
+	callback()
+}
+
+// turns admits one Turn at a time to the baton.
+var turns sync.Mutex
+
+// turnWake is the wake channel of the goroutine that holds `turns`, the only
+// one that waits on it.
+var turnWake = NewWake()
+
+// entered is the wake channel of the fiber that Enter let in, while it holds
+// `turns` (see Enter). Guarded by loop.mu.
+var entered chan struct{}
+
+// acquireForTurn takes the baton for the holder of `turns`: at once when it
+// is free, otherwise once every goroutine queued before it has run.
+func acquireForTurn() {
+	loop.mu.Lock()
+	if !loop.held {
+		loop.held = true
+		loop.holder = turnWake
+		loop.mu.Unlock()
+		draining = false
+		return
+	}
+	loop.queue = append(loop.queue, turnWake)
+	loop.mu.Unlock()
+	<-turnWake
 	loop.mu.Lock()
 	draining = loop.drainer != nil
 	loop.mu.Unlock()
-	defer Release()
-	callback()
 }
 
 func hold() {
@@ -209,7 +256,7 @@ func settle(wake chan struct{}) {
 	loop.mu.Lock()
 	loop.pending--
 	if wake == nil {
-		loop.idle.Broadcast()
+		announceIdleLocked()
 		loop.mu.Unlock()
 		return
 	}
@@ -262,4 +309,37 @@ func Later(callback func()) {
 // with status 2.
 func ThrowLater(failure exception.Error) {
 	Later(func() { panic(failure) })
+}
+
+// announceIdleLocked wakes Await once the program is idle: no goroutine holds
+// the baton or waits for it, and no external event is pending. A server's
+// every request frees the baton, and waking Await for each of them would
+// cost a goroutine switch per request. The caller holds loop.mu.
+func announceIdleLocked() {
+	if !loop.held && len(loop.queue) == 0 && loop.pending == 0 {
+		loop.idle.Broadcast()
+	}
+}
+
+// Enter takes the baton for a goroutine that does not hold it, as Turn does,
+// and returns holding it, for a fiber that runs on the calling goroutine and
+// is woken through `wake`: it hands the baton on with Suspend and, once it
+// has finished, Release. Like a fiber launched from a turn, it runs in a
+// drain of Aff's scheduler, of its own unless one is under way; nobody waits
+// for the end of a drain of its own. The fiber keeps the next turn waiting
+// until it first hands the baton on, as a turn does, so that turn takes a
+// free baton instead of waiting for it in the queue.
+func Enter(wake chan struct{}) {
+	turns.Lock()
+	acquireForTurn()
+	loop.mu.Lock()
+	loop.holder = wake
+	if loop.drainer == nil {
+		loop.drainer = detached
+		loop.postponed = loop.queue
+		loop.queue = nil
+	}
+	entered = wake
+	loop.mu.Unlock()
+	draining = true
 }

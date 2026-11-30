@@ -360,3 +360,25 @@ func TraverseParArrayDirect[A, B any](f func(A) B, xs []A) []B {
 func SequenceParArrayDirect[A any](actions []func() A) []A {
 	return TraverseParArrayDirect(func(action func() A) A { return action() }, actions)
 }
+
+// RunHere runs an Aff to completion as a fiber on the calling goroutine,
+// which does not hold the baton, and returns its result; its failure is
+// rethrown on the caller. It is launchAff from a Go callback that waits for
+// the outcome anyway, such as an HTTP handler, minus the fiber's goroutine
+// and the switches to it and back. The fiber runs as one launched from a
+// turn would: in a drain of its own, unless one is under way; while it is
+// suspended only the calling goroutine waits.
+func RunHere[A any](action func() A) A {
+	f := newFiber(directBody(action), nil)
+	f.started = true
+	f.joiners = []*completion{{handler: func(outcome) {}}}
+	eventloop.Enter(f.wake)
+	result := f.runBody()
+	f.finish(result)
+	eventloop.Release()
+	if result.failure != nil {
+		panic(*result.failure)
+	}
+	value, _ := result.value.(A)
+	return value
+}
