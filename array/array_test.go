@@ -247,3 +247,28 @@ func TestSortIntsCountsNarrowRangesAndComparesWideOnes(t *testing.T) {
 		}
 	}
 }
+
+func TestSortedStepsReadsTheSortedElements(t *testing.T) {
+	inputs := [][]int{
+		{}, {5}, {1, 2}, {2, 1}, {3, 3, 3},
+		{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
+		{12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1},
+		{9, 9, 8, 8, 7, 7, 6, 6, 5, 5, 4, 4, 3},
+		{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 12},
+		{12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 13},
+		{3, 1, 2},
+	}
+	for _, input := range inputs {
+		original := slices.Clone(input)
+		sorted, first, step := SortedSteps(input)
+		read := make([]int, len(sorted))
+		for at := range read {
+			read[at] = sorted[first+at*step]
+		}
+		want := slices.Clone(original)
+		slices.Sort(want)
+		if !slices.Equal(read, want) || !slices.Equal(input, original) {
+			t.Errorf("SortedSteps(%v) reads %v, want %v", original, read, want)
+		}
+	}
+}

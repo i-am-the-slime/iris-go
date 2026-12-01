@@ -592,3 +592,55 @@ func SortInts(xs []int) {
 		}
 	}
 }
+
+// SortedSteps is Data.Array.sort of Ints for a loop that only reads the
+// sorted elements, the element at position i being
+// sorted[first+i*step]. Elements already in order are read where they
+// are, those in descending order are read backwards, and only others are
+// copied and sorted.
+func SortedSteps(xs []int) (sorted []int, first int, step int) {
+	if len(xs) < 2 || xs[0] <= xs[1] {
+		if nonDecreasing(xs) {
+			return xs, 0, 1
+		}
+	} else if nonIncreasing(xs) {
+		return xs, len(xs) - 1, -1
+	}
+	sorted = slices.Clone(xs)
+	SortInts(sorted)
+	return sorted, 0, 1
+}
+
+func nonDecreasing(xs []int) bool {
+	at := 1
+	for ; at+8 <= len(xs); at += 8 {
+		w := xs[at-1 : at+8]
+		if w[1] < w[0] || w[2] < w[1] || w[3] < w[2] || w[4] < w[3] ||
+			w[5] < w[4] || w[6] < w[5] || w[7] < w[6] || w[8] < w[7] {
+			return false
+		}
+	}
+	for ; at < len(xs); at++ {
+		if xs[at] < xs[at-1] {
+			return false
+		}
+	}
+	return true
+}
+
+func nonIncreasing(xs []int) bool {
+	at := 1
+	for ; at+8 <= len(xs); at += 8 {
+		w := xs[at-1 : at+8]
+		if w[0] < w[1] || w[1] < w[2] || w[2] < w[3] || w[3] < w[4] ||
+			w[4] < w[5] || w[5] < w[6] || w[6] < w[7] || w[7] < w[8] {
+			return false
+		}
+	}
+	for ; at < len(xs); at++ {
+		if xs[at-1] < xs[at] {
+			return false
+		}
+	}
+	return true
+}
