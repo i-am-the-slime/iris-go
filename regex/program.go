@@ -3,6 +3,7 @@ package regex
 import (
 	"regexp"
 	"regexp/syntax"
+	"slices"
 	"sync"
 	"unicode/utf8"
 )
@@ -32,6 +33,14 @@ type program struct {
 	startsAnywhere   bool
 	startsAboveASCII bool
 	states           sync.Pool
+	// forward finds where a match ends, and backward, for a pattern that is not
+	// anchored, where it starts; wholeGroup is whether the pattern's one group
+	// spans the whole match, which then needs no backtracking at all.
+	forward    *dfa
+	backward   *dfa
+	wholeGroup bool
+	// choices, for a one-pass pattern, tell its groups without backtracking.
+	choices []choice
 }
 
 type instruction struct {
@@ -61,7 +70,8 @@ func newProgram(fallback *regexp.Regexp, expression string) *program {
 	if err != nil {
 		return nil
 	}
-	compiled, err := syntax.Compile(parsed.Simplify())
+	simplified := parsed.Simplify()
+	compiled, err := syntax.Compile(simplified)
 	if err != nil {
 		return nil
 	}
@@ -92,6 +102,7 @@ func newProgram(fallback *regexp.Regexp, expression string) *program {
 		p.instructions[pc] = translated
 	}
 	p.findStarts()
+	p.addDFAs(simplified, compiled)
 	return p
 }
 
@@ -152,6 +163,18 @@ func (p *program) FindStringSubmatchIndex(s string) []int {
 		return p.fallback.FindStringSubmatchIndex(s)
 	}
 	return p.search(s, 0, p.numberOfCaps, nil)
+}
+
+// findSubmatchInto is FindStringSubmatchIndex appending to into, which a
+// caller that reads the match and lets it go can keep on its stack.
+func (p *program) findSubmatchInto(s string, into []int) []int {
+	if !p.fits(s) {
+		return p.fallback.FindStringSubmatchIndex(s)
+	}
+	if found := p.search(s, 0, p.numberOfCaps, into); len(found) > 0 {
+		return found
+	}
+	return nil
 }
 
 func (p *program) FindAllStringIndex(s string, n int) [][]int {
@@ -253,6 +276,11 @@ func (p *program) search(s string, pos int, caps int, found []int) []int {
 	anchored := p.condition&syntax.EmptyBeginText != 0
 	if anchored && pos != 0 {
 		return found
+	}
+	if p.forward != nil {
+		if searched, decided := p.searchByDFA(s, pos, caps, found); decided {
+			return searched
+		}
 	}
 	st := p.state(len(s), caps)
 	defer p.release(st)
@@ -496,4 +524,86 @@ func context(s string, pos int) syntax.EmptyOp {
 		after, _ = utf8.DecodeRuneInString(s[pos:])
 	}
 	return syntax.EmptyOpContext(before, after)
+}
+
+// addDFAs builds the dfas of the pattern: a forward one, and for a pattern
+// that is not anchored a backward one, without which neither runs.
+func (p *program) addDFAs(simplified *syntax.Regexp, compiled *syntax.Prog) {
+	anchored := p.condition&syntax.EmptyBeginText != 0
+	forward := newDFA(compiled, dfaMode{unanchored: !anchored})
+	if forward == nil {
+		return
+	}
+	if !anchored {
+		reversedPattern := reversed(simplified)
+		if reversedPattern == nil {
+			return
+		}
+		reversedProgram, err := syntax.Compile(reversedPattern)
+		if err != nil {
+			return
+		}
+		p.backward = newDFA(reversedProgram, dfaMode{longest: true})
+		if p.backward == nil {
+			return
+		}
+	}
+	p.forward = forward
+	p.wholeGroup = wholeGroup(simplified) && p.fallback.NumSubexp() == 1
+	p.findChoices()
+}
+
+// searchByDFA is search for ASCII text, which the dfas read a table lookup a
+// character: the forward one finds where the match ends, the backward one
+// where it starts, and the backtracker, run between the two, its groups. It
+// reports false where a dfa met a character beyond ASCII.
+func (p *program) searchByDFA(s string, pos int, caps int, found []int) ([]int, bool) {
+	end, matched, decided := p.forward.end(s, pos)
+	if !decided {
+		return found, false
+	}
+	if !matched {
+		return found, true
+	}
+	start := pos
+	if p.backward != nil {
+		if start, decided = p.backward.start(s, pos, end); !decided {
+			return found, false
+		}
+	}
+	found = slices.Grow(found, p.padded(caps))
+	switch {
+	case caps == 0:
+		return append(found, 0), true
+	case caps == 2 || p.wholeGroup:
+		found = append(found, start, end)
+		if caps > 2 {
+			found = append(found, start, end)
+		}
+		for range p.padded(caps) - min(caps, 4) {
+			found = append(found, -1)
+		}
+		return found, true
+	}
+	if p.choices != nil {
+		before := len(found)
+		for range p.padded(caps) {
+			found = append(found, -1)
+		}
+		if p.walkGroups(s, start, end, found[before:before+caps]) {
+			return found, true
+		}
+		found = found[:before]
+	}
+	st := p.state(end, caps)
+	defer p.release(st)
+	st.caps[0] = start
+	if !p.backtrack(st, s[:end], start) {
+		return found, false
+	}
+	found = append(found, st.matchCap...)
+	for range p.padded(caps) - len(st.matchCap) {
+		found = append(found, -1)
+	}
+	return found, true
 }

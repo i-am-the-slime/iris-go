@@ -35,7 +35,8 @@ func Match[M, A any](just func(string) M, justMatches func([]M) A, nothing M, no
 		}
 		return justMatches(whole)
 	}
-	match := rx.exec(s)
+	var buffer [8]int
+	match := rx.execInto(s, buffer[:0])
 	if match == nil {
 		return nothingMatches
 	}
@@ -68,6 +69,7 @@ func (rx *Regex) replaceEach(s string, replace func(*strings.Builder, []int)) st
 		return s
 	}
 	var out strings.Builder
+	out.Grow(len(s) + len(s)/2)
 	previous := 0
 	for _, match := range matches {
 		out.WriteString(s[previous:match[0]])

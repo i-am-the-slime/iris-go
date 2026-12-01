@@ -4,6 +4,7 @@
 package prim
 
 import (
+	"math/bits"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -234,13 +235,27 @@ func StringSplit(separator string, s string) []string {
 	return append(out, FromCodeUnits(units[last:]))
 }
 
-// splitAtByte is strings.Split at a one-byte separator, looking at each byte
-// in place of a search per part, which costs more than parts as short as
-// the fields of a line.
+// splitAtByte is strings.Split at a one-byte separator, looking at eight
+// bytes at a time in place of a search per part, which costs more than parts
+// as short as the fields of a line. A byte of the word XORed with the
+// separator is zero where the separator is; adding 0x7F to its low seven bits
+// sets its high bit unless it is zero, with no carry into the next byte.
 func splitAtByte(s string, separator byte) []string {
+	const ones, lowBits, highBits = 0x0101010101010101, 0x7F7F7F7F7F7F7F7F, 0x8080808080808080
 	parts := make([]string, strings.Count(s, string(separator))+1)
-	part, start := 0, 0
-	for offset := 0; offset < len(s); offset++ {
+	part, start, offset := 0, 0, 0
+	separators := ones * uint64(separator)
+	for ; offset+8 <= len(s); offset += 8 {
+		word := eightBytes(s, offset) ^ separators
+		found := ^((word&lowBits + lowBits) | word) & highBits
+		for ; found != 0; found &= found - 1 {
+			at := offset + bits.TrailingZeros64(found)/8
+			parts[part] = s[start:at]
+			part++
+			start = at + 1
+		}
+	}
+	for ; offset < len(s); offset++ {
 		if s[offset] == separator {
 			parts[part] = s[start:offset]
 			part++

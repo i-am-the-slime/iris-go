@@ -12,7 +12,15 @@ import (
 // sticky regex, the match at lastIndex, which then moves to the match's end,
 // or back to 0 when there is none.
 func (rx *Regex) exec(s string) []int {
+	return rx.execInto(s, nil)
+}
+
+// execInto is exec, which may append the match to into.
+func (rx *Regex) execInto(s string, into []int) []int {
 	if !rx.sticky {
+		if program, compiled := rx.pattern.(*program); compiled {
+			return program.findSubmatchInto(s, into)
+		}
 		return rx.pattern.FindStringSubmatchIndex(s)
 	}
 	at, ok := rx.lastIndexOffset(s)

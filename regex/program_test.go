@@ -1,6 +1,7 @@
 package regex
 
 import (
+	"math/rand/v2"
 	"reflect"
 	"regexp"
 	"strings"
@@ -53,6 +54,53 @@ func TestProgramFindsWhatRegexpFinds(t *testing.T) {
 			check("FindAllStringIndex", program.FindAllStringIndex(text, -1), standard.FindAllStringIndex(text, -1))
 			check("FindAllStringSubmatchIndex", program.FindAllStringSubmatchIndex(text, -1), standard.FindAllStringSubmatchIndex(text, -1))
 			check("FindAllStringSubmatchIndex 2", program.FindAllStringSubmatchIndex(text, 2), standard.FindAllStringSubmatchIndex(text, 2))
+		}
+	}
+}
+
+func TestTablesRunWhereTheyCanAndFindWhatRegexpFinds(t *testing.T) {
+	withTables := []string{
+		`^([a-zA-Z_][a-zA-Z0-9_]*|[0-9]+|[+*/=()-]+|[ \t\n]+)`,
+		`([a-z]+)_([0-9]+)`,
+		`(a|ab)(c|bcd)(d*)`,
+		`a*`,
+		`x*|b`,
+		`(?i)hello|wor`,
+		`(a+)(b+)?`,
+		`[0-9]{2,3}`,
+		`(?s).b`,
+		`(foo|foobar)x?`,
+		`\d+\.\d*`,
+	}
+	random := rand.New(rand.NewPCG(1, 2))
+	alphabet := "aabbcdx_019 .Hhello\nfoobarXWOR"
+	var texts []string
+	for range 300 {
+		var text strings.Builder
+		for range random.IntN(24) {
+			text.WriteByte(alphabet[random.IntN(len(alphabet))])
+		}
+		texts = append(texts, text.String())
+	}
+	for _, pattern := range withTables {
+		standard := regexp.MustCompile(pattern)
+		program := newProgram(standard, pattern)
+		if program == nil || program.forward == nil {
+			t.Fatalf("%q has no tables", pattern)
+		}
+		for _, text := range texts {
+			if got, want := program.FindStringSubmatchIndex(text), standard.FindStringSubmatchIndex(text); !reflect.DeepEqual(got, want) {
+				t.Errorf("FindStringSubmatchIndex(%q, %q) = %v, want %v", pattern, text, got, want)
+			}
+			if got, want := program.FindAllStringSubmatchIndex(text, -1), standard.FindAllStringSubmatchIndex(text, -1); !reflect.DeepEqual(got, want) {
+				t.Errorf("FindAllStringSubmatchIndex(%q, %q) = %v, want %v", pattern, text, got, want)
+			}
+			if got, want := program.FindAllStringIndex(text, -1), standard.FindAllStringIndex(text, -1); !reflect.DeepEqual(got, want) {
+				t.Errorf("FindAllStringIndex(%q, %q) = %v, want %v", pattern, text, got, want)
+			}
+			if got, want := program.MatchString(text), standard.MatchString(text); got != want {
+				t.Errorf("MatchString(%q, %q) = %v, want %v", pattern, text, got, want)
+			}
 		}
 	}
 }

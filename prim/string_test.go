@@ -435,3 +435,13 @@ func TestCharArraysHoldTheCodeUnits(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitAtAByteFindsWhatStringsSplitFinds(t *testing.T) {
+	for _, text := range []string{"", ",", "abc", "a,b", ",,,", strings.Repeat("abc,", 9) + "x", "\x01,\x00,,\xff,é,😀,,,,,,,,,,,,", strings.Repeat(",", 17)} {
+		for _, separator := range []string{",", "\x00", "a"} {
+			if got, want := StringSplit(separator, text), strings.Split(text, separator); !reflect.DeepEqual(got, want) {
+				t.Errorf("StringSplit(%q, %q) = %q, want %q", separator, text, got, want)
+			}
+		}
+	}
+}

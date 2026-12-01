@@ -146,6 +146,10 @@ func TestIsASCIIFindsAHighBitAtEveryPosition(t *testing.T) {
 func TestSumCodePointsAddsWhatDecodeRuneReads(t *testing.T) {
 	texts := []string{
 		"",
+		"abc",
+		"é",
+		"a😀",
+		"\xff7",
 		"HelloWorld_PureScript2026 HelloWorld_PureScript2026 ",
 		strings.Repeat("a😀é", 9) + "z",
 		"ascii run of sixteen" + loneLeading + "é" + loneTrailing + pair + "\xff\xc3",

@@ -135,6 +135,16 @@ func CodePointBoundary(s string, n int) (offset int, valid bool) {
 // reads it: what folding (+) over Data.String.CodePoints.toCodePointArray
 // adds up, without building the array. Runs of ASCII add eight bytes at a time.
 func SumCodePoints(s string, initial int) int {
+	if len(s) < 8 {
+		short, high := initial, byte(0)
+		for at := 0; at < len(s); at++ {
+			high |= s[at]
+			short += int(s[at])
+		}
+		if high < utf8.RuneSelf {
+			return short
+		}
+	}
 	total := initial
 	for offset := 0; offset < len(s); {
 		first := s[offset]
