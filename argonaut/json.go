@@ -85,7 +85,7 @@ func CaseJson[Z any](
 	isObject func(Object) Z,
 	value Json,
 ) Z {
-	switch value := value.(type) {
+	switch value := resolve(value).(type) {
 	case jsonBoolean:
 		return isBoolean(bool(value))
 	case jsonNumber:
@@ -103,7 +103,7 @@ func CaseJson[Z any](
 // rank orders the kinds of Json as `_compare` does: null, booleans, numbers,
 // strings, arrays, objects.
 func rank(value Json) int {
-	switch value.(type) {
+	switch resolve(value).(type) {
 	case jsonBoolean:
 		return 1
 	case jsonNumber:
@@ -130,6 +130,7 @@ func Compare[O any](eq, gt, lt O, a, b Json) O {
 }
 
 func compare(a, b Json) int {
+	a, b = resolve(a), resolve(b)
 	if left, right := rank(a), rank(b); left != right {
 		if left < right {
 			return -1

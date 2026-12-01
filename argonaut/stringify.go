@@ -31,7 +31,7 @@ type writer struct {
 }
 
 func (w writer) value(value Json, current string) {
-	switch value := value.(type) {
+	switch value := resolve(value).(type) {
 	case nil:
 		w.out.WriteString("null")
 	case jsonBoolean:

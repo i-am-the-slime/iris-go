@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/i-am-the-slime/iris-go/foreignvalue"
 	"github.com/i-am-the-slime/iris-go/object"
 )
 
@@ -186,5 +187,57 @@ func TestFromObjectSharesTheTable(t *testing.T) {
 	object.Poke("later", JsonNull, table)
 	if got := Stringify(value); got != `{"later":null}` {
 		t.Errorf("stringify = %s", got)
+	}
+}
+
+func TestMembersReadShallowlyAreTheSameJson(t *testing.T) {
+	text := `{"a":[1,{"b":[true,null]}],"c":{"d":"e"},"f":2.5}`
+	shallow, ok := foreignvalue.Decode(text, ReadMembers)
+	if !ok {
+		t.Fatal("not read")
+	}
+	if got := Stringify(shallow); got != text {
+		t.Errorf("stringify = %s", got)
+	}
+	if raw, ok := RawText(slotOf(t, shallow, "c")); !ok || raw != `{"d":"e"}` {
+		t.Errorf("c is %q, %v", raw, ok)
+	}
+	if Compare("EQ", "GT", "LT", shallow, parsed(t, text)) != "EQ" {
+		t.Error("a shallow read compares unequal to a whole one")
+	}
+}
+
+func slotOf(t *testing.T, value Json, key string) Json {
+	t.Helper()
+	table, ok := ObjectTable(value)
+	if !ok {
+		t.Fatal("not an object")
+	}
+	slot, _ := object.Slot(table, key)
+	return table.Vals[slot]
+}
+
+func TestAMemberThatIsNullIsThereAndNull(t *testing.T) {
+	member, _ := foreignvalue.Decode(`null`, ReadMember)
+	if _, there := Member(member, 0); !there {
+		t.Error("a null member reads as missing")
+	}
+	if !IsKind(member, 1) {
+		t.Error("a null member is not null")
+	}
+}
+
+func TestScalarsReadAsDecodeJsonReadsThem(t *testing.T) {
+	if value, ok := AsInt(parsed(t, "3")); !ok || value != 3 {
+		t.Errorf("AsInt 3 = %d, %v", value, ok)
+	}
+	if _, ok := AsInt(parsed(t, "3.5")); ok {
+		t.Error("AsInt took 3.5")
+	}
+	if value, ok := AsString(parsed(t, `"a"`)); !ok || value != "a" {
+		t.Errorf("AsString = %q, %v", value, ok)
+	}
+	if _, ok := AsBoolean(parsed(t, "1")); ok {
+		t.Error("AsBoolean took a number")
 	}
 }

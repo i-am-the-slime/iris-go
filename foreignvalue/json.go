@@ -451,7 +451,33 @@ func (p *jsonParser) skip() {
 	case 'n':
 		p.keyword("null")
 	default:
-		p.numberValue()
+		p.skipNumber()
+	}
+}
+
+// skipNumber reads a number literal as numberValue does, without its value.
+func (p *jsonParser) skipNumber() {
+	if p.peek() == '-' {
+		p.position++
+	}
+	switch c := p.peek(); {
+	case c == '0':
+		p.position++
+	case '1' <= c && c <= '9':
+		p.position = digitRunEnd(p.input, p.position)
+	default:
+		p.fail()
+	}
+	if p.peek() == '.' {
+		p.position++
+		p.digits()
+	}
+	if c := p.peek(); c == 'e' || c == 'E' {
+		p.position++
+		if c := p.peek(); c == '+' || c == '-' {
+			p.position++
+		}
+		p.digits()
 	}
 }
 

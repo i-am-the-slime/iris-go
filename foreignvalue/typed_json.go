@@ -3,6 +3,7 @@ package foreignvalue
 import (
 	"math"
 	"strconv"
+	"sync"
 	"unsafe"
 )
 
@@ -29,8 +30,11 @@ type decodeFailure struct{}
 // Decode is the value decode reads from the whole of payload, and whether
 // payload was one JSON text of the type.
 func Decode[T any](payload string, decode func(*Decoder) T) (value T, ok bool) {
-	d := &Decoder{parser: jsonParser{input: payload}}
+	d := decoders.Get().(*Decoder)
+	d.parser.input, d.parser.position = payload, 0
 	defer func() {
+		d.parser.input = ""
+		decoders.Put(d)
 		if failure := recover(); failure != nil {
 			switch failure.(type) {
 			case decodeFailure, jsonSyntaxError:
@@ -45,6 +49,11 @@ func Decode[T any](payload string, decode func(*Decoder) T) (value T, ok bool) {
 	d.parser.skipWhitespace()
 	return value, d.parser.position == len(payload)
 }
+
+// decoders are the Decoders of finished decodes, each with the chunks its
+// readers keep, for the next: a decode of a short text, such as one member a
+// program's decoder hands to a typed one, then allocates nothing of its own.
+var decoders = sync.Pool{New: func() any { return new(Decoder) }}
 
 // Fail ends the decode: the text is not of the type.
 func (d *Decoder) Fail() {
@@ -316,4 +325,13 @@ func (d *Decoder) plainInt() (int, bool) {
 		return -value, true
 	}
 	return value, true
+}
+
+// Raw reads the next value as Skip does and is its text, for a reader that
+// decodes it later or not at all.
+func (d *Decoder) Raw() string {
+	d.peek()
+	start := d.parser.position
+	d.parser.skip()
+	return d.parser.input[start:d.parser.position]
 }
