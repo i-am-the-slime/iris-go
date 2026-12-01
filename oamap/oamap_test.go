@@ -112,3 +112,13 @@ func TestProductsArrangedByTheirFieldsSortAsTheirComparisonDoes(t *testing.T) {
 		}
 	}
 }
+
+func TestKeysThatDifferInALateByteLandApart(t *testing.T) {
+	slots := map[uint32]bool{}
+	for index := range 1000 {
+		slots[String("k"+strconv.Itoa(index))&2047] = true
+	}
+	if len(slots) < 700 {
+		t.Fatalf("1000 keys share %d of 2048 slots", len(slots))
+	}
+}

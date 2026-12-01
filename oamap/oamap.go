@@ -11,6 +11,7 @@ package oamap
 import (
 	"iter"
 	"slices"
+	"unsafe"
 
 	"github.com/i-am-the-slime/iris-go/prim"
 )
@@ -18,14 +19,17 @@ import (
 // Map holds its entries at positions 0 to len(keys)-1; a slot holds a position plus one, or 0
 // where it is empty.
 type Map[K comparable, V any] struct {
-	hash    func(K) uint32
+	hash func(K) uint32
+	// strings tells that the keys are Strings, which String hashes without a call through hash.
+	strings bool
 	compare func(K, K) int
 	// arrange sorts positions by their keys faster than compare does, when it is not nil.
 	arrange func(keys []K, order []int32)
 	keys    []K
 	values  []V
 	hashes  []uint32
-	slots   []int32
+	// slots hold an entry's hash in their high half and its position plus one in their low half.
+	slots []uint64
 	// order holds the positions in ascending order of their keys, nil when a write made it
 	// stale.
 	order []int32
@@ -55,11 +59,11 @@ func (m *Map[K, V]) Len() int {
 func (m *Map[K, V]) find(key K, hash uint32) (int, bool) {
 	mask := len(m.slots) - 1
 	for slot := int(hash) & mask; ; slot = (slot + 1) & mask {
-		at := m.slots[slot]
-		if at == 0 {
+		held := m.slots[slot]
+		if held == 0 {
 			return slot, false
 		}
-		if m.hashes[at-1] == hash && m.keys[at-1] == key {
+		if uint32(held>>32) == hash && m.keys[position(held)-1] == key {
 			return slot, true
 		}
 	}
@@ -70,12 +74,12 @@ func (m *Map[K, V]) Lookup(key K) (V, bool) {
 		var none V
 		return none, false
 	}
-	slot, found := m.find(key, m.hash(key))
+	slot, found := m.find(key, m.hashOf(key))
 	if !found {
 		var none V
 		return none, false
 	}
-	return m.values[m.slots[slot]-1], true
+	return m.values[position(m.slots[slot])-1], true
 }
 
 func (m *Map[K, V]) Member(key K) bool {
@@ -93,16 +97,16 @@ func (m *Map[K, V]) Insert(key K, value V) {
 	if 4*(len(m.keys)+1) > 3*len(m.slots) {
 		m.grow(2 * (len(m.keys) + 1))
 	}
-	hash := m.hash(key)
+	hash := m.hashOf(key)
 	slot, found := m.find(key, hash)
 	if found {
-		m.values[m.slots[slot]-1] = value
+		m.values[position(m.slots[slot])-1] = value
 		return
 	}
 	m.keys = append(m.keys, key)
 	m.values = append(m.values, value)
 	m.hashes = append(m.hashes, hash)
-	m.slots[slot] = int32(len(m.keys))
+	m.slots[slot] = entry(hash, len(m.keys))
 	m.order = nil
 }
 
@@ -112,17 +116,17 @@ func (m *Map[K, V]) Entry(key K) *V {
 	if 4*(len(m.keys)+1) > 3*len(m.slots) {
 		m.grow(2 * (len(m.keys) + 1))
 	}
-	hash := m.hash(key)
+	hash := m.hashOf(key)
 	slot, found := m.find(key, hash)
 	if !found {
 		var zero V
 		m.keys = append(m.keys, key)
 		m.values = append(m.values, zero)
 		m.hashes = append(m.hashes, hash)
-		m.slots[slot] = int32(len(m.keys))
+		m.slots[slot] = entry(hash, len(m.keys))
 		m.order = nil
 	}
-	return &m.values[m.slots[slot]-1]
+	return &m.values[position(m.slots[slot])-1]
 }
 
 // grow makes room for as many entries, in a table at most three quarters full.
@@ -134,14 +138,14 @@ func (m *Map[K, V]) grow(entries int) {
 	if size <= len(m.slots) {
 		return
 	}
-	m.slots = make([]int32, size)
+	m.slots = make([]uint64, size)
 	mask := size - 1
 	for at, hash := range m.hashes {
 		slot := int(hash) & mask
 		for m.slots[slot] != 0 {
 			slot = (slot + 1) & mask
 		}
-		m.slots[slot] = int32(at + 1)
+		m.slots[slot] = entry(hash, at+1)
 	}
 	if cap(m.keys) < entries {
 		m.keys = slices.Grow(m.keys, entries-len(m.keys))
@@ -156,16 +160,16 @@ func (m *Map[K, V]) Delete(key K) {
 	if m == nil || len(m.keys) == 0 {
 		return
 	}
-	slot, found := m.find(key, m.hash(key))
+	slot, found := m.find(key, m.hashOf(key))
 	if !found {
 		return
 	}
-	at := int(m.slots[slot] - 1)
+	at := position(m.slots[slot]) - 1
 	m.vacate(slot)
 	last := len(m.keys) - 1
 	if at != last {
 		moved, _ := m.find(m.keys[last], m.hashes[last])
-		m.slots[moved] = int32(at + 1)
+		m.slots[moved] = entry(m.hashes[last], at+1)
 		m.keys[at], m.values[at], m.hashes[at] = m.keys[last], m.values[last], m.hashes[last]
 	}
 	var noKey K
@@ -180,7 +184,7 @@ func (m *Map[K, V]) vacate(slot int) {
 	mask := len(m.slots) - 1
 	hole := slot
 	for next := (hole + 1) & mask; m.slots[next] != 0; next = (next + 1) & mask {
-		home := int(m.hashes[m.slots[next]-1]) & mask
+		home := int(uint32(m.slots[next]>>32)) & mask
 		// The entry at next may move to the hole when its home is not between them.
 		if (next-home)&mask >= (next-hole)&mask {
 			m.slots[hole] = m.slots[next]
@@ -194,6 +198,7 @@ func (m *Map[K, V]) vacate(slot int) {
 func (m *Map[K, V]) Clone() *Map[K, V] {
 	return &Map[K, V]{
 		hash:    m.hash,
+		strings: m.strings,
 		compare: m.compare,
 		arrange: m.arrange,
 		keys:    slices.Clone(m.keys),
@@ -348,18 +353,45 @@ func (m *Map[K, V]) AtLeast(key K, counts bool) (K, V, bool) {
 	return m.keys[at], m.values[at], true
 }
 
-// String hashes a String by its bytes four at a time, as gopurs's ordStrHash32 does.
+// String hashes a String a word at a time, read where it lies, and mixes the result so that
+// every bit of the slot it picks depends on every byte: keys that differ only in a late byte,
+// as "k1" and "k9" do, land apart. Short Strings are read as two overlapping halves, as
+// wyhash reads them.
 func String(text string) uint32 {
-	hash := uint64(0x9e3779b97f4a7c15) ^ uint64(len(text))
-	at := 0
-	for ; at+4 <= len(text); at += 4 {
-		word := uint64(text[at]) | uint64(text[at+1])<<8 | uint64(text[at+2])<<16 | uint64(text[at+3])<<24
-		hash = (hash ^ word) * 0x100000001b3
+	length := len(text)
+	start := unsafe.Pointer(unsafe.StringData(text))
+	hash := uint64(length) * 0x9e3779b97f4a7c15
+	switch {
+	case length >= 8:
+		at := 0
+		for ; at+8 <= length; at += 8 {
+			hash = (hash ^ word64(start, at)) * 0xbf58476d1ce4e5b9
+			hash ^= hash >> 31
+		}
+		if at < length {
+			hash = (hash ^ word64(start, length-8)) * 0xbf58476d1ce4e5b9
+		}
+	case length >= 4:
+		low, high := uint64(word32(start, 0)), uint64(word32(start, length-4))
+		hash = (hash ^ (low | high<<32)) * 0xbf58476d1ce4e5b9
+	case length > 0:
+		bytes := uint64(text[0])<<16 | uint64(text[length>>1])<<8 | uint64(text[length-1])
+		hash = (hash ^ bytes) * 0xbf58476d1ce4e5b9
 	}
-	for ; at < len(text); at++ {
-		hash = (hash ^ uint64(text[at])) * 0x100000001b3
-	}
-	return uint32(hash ^ hash>>33)
+	hash ^= hash >> 33
+	hash *= 0xff51afd7ed558ccd
+	hash ^= hash >> 33
+	return uint32(hash)
+}
+
+// word64 is the eight bytes from the offset, as the machine reads them.
+func word64(start unsafe.Pointer, offset int) uint64 {
+	return *(*uint64)(unsafe.Add(start, offset))
+}
+
+// word32 is the four bytes from the offset, as the machine reads them.
+func word32(start unsafe.Pointer, offset int) uint32 {
+	return *(*uint32)(unsafe.Add(start, offset))
 }
 
 // Int hashes an Int by multiplying it into its high bits.
@@ -378,6 +410,7 @@ func Combine(hash uint32, field uint32) uint32 {
 // JavaScript's do and sort by their first bytes before that.
 func NewStrings[V any](size int) *Map[string, V] {
 	m := NewSized[string, V](String, prim.CompareString, size)
+	m.strings = true
 	m.arrange = ArrangeStrings
 	return m
 }
@@ -541,4 +574,22 @@ func ArrangeFields[K any](
 		}
 		low = high
 	}
+}
+
+// entry is the slot of the entry at a position, of its hash.
+func entry(hash uint32, position int) uint64 {
+	return uint64(hash)<<32 | uint64(uint32(position))
+}
+
+// position is the position plus one that a slot holds.
+func position(held uint64) int {
+	return int(uint32(held))
+}
+
+// hashOf is the key's hash: String's of a String, without the call through hash.
+func (m *Map[K, V]) hashOf(key K) uint32 {
+	if m.strings {
+		return String(*(*string)(unsafe.Pointer(&key)))
+	}
+	return m.hash(key)
 }

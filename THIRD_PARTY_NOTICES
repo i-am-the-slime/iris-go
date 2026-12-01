@@ -11,9 +11,9 @@ Parts of this module are derived from gopurs
   summing 64-bit instead of 32-bit lanes.
 - intset: the bit set of Int keys (words with a base) and its word-at-a-time
   difference, after gopurs's ordIntFlat in runtime/runtime.go.
-- oamap: the open-addressed table of entry positions with stored hashes, the String hash
-  four bytes at a time, and the order of the keys sorted once for walks, after gopurs's
-  ordStrOAMap, ordTupleISOAMap and ordStrHash32 in runtime/runtime.go.
+- oamap: the open-addressed table of entry positions with stored hashes and the order of the
+  keys sorted once for walks, after gopurs's ordStrOAMap and ordTupleISOAMap in
+  runtime/runtime.go.
 
 gopurs license
 --------------
