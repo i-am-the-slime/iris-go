@@ -7,6 +7,8 @@ Parts of this module are derived from gopurs
 - array/sieve.go: SieveIndivisibleRange and primesUpTo follow the stride marking of
   gopurs's fused range sieve (src/Gopurs/LinearList.purs, emitFusedRangeFoldWorker):
   odd composites only, from each prime's square, in a stack buffer for small ranges.
+- array/sum_arm64.s: sumIntsAsm, adapted from sumInt32Asm in gopurs's runtime/simd_arm64.s,
+  summing 64-bit instead of 32-bit lanes.
 
 gopurs license
 --------------
