@@ -25,7 +25,7 @@ type JNull struct{}
 
 // Object is an `Object Json`.
 type Object = *struct {
-	Index map[string]int
+	Index object.Index
 	Ints  int
 	Keys  []string
 	Vals  []Json

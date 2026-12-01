@@ -57,12 +57,12 @@ func BenchmarkSweepPokePresized(b *testing.B) {
 	words := sweepWords(10000)
 	for b.Loop() {
 		m := &struct {
-			Index map[string]int
+			Index Index
 			Ints  int
 			Keys  []string
 			Vals  []int
 		}{
-			Index: make(map[string]int, len(words)),
+			Index: reindexing(make([]uint32, 0, len(words)), len(words)),
 			Keys:  make([]string, 0, len(words)),
 			Vals:  make([]int, 0, len(words)),
 		}

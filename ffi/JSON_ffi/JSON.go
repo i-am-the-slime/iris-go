@@ -3,6 +3,7 @@ package JSON_ffi
 
 import (
 	"github.com/i-am-the-slime/iris-go/foreignvalue"
+	"github.com/i-am-the-slime/iris-go/object"
 )
 
 var X_null any = nil
@@ -16,7 +17,7 @@ func FromString(value string) any { return value }
 func FromJArray(value []any) any { return value }
 
 func FromJObject(value *struct {
-	Index map[string]int
+	Index object.Index
 	Ints  int
 	Keys  []string
 	Vals  []any

@@ -16,7 +16,7 @@ type JSON = any
 type JArray = []any
 
 type JObject = *struct {
-	Index map[string]int
+	Index object.Index
 	Ints  int
 	Keys  []string
 	Vals  []any

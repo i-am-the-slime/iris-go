@@ -40,7 +40,7 @@ var Undefined any = undefinedText
 
 // objectTable is an `Object Foreign`.
 type objectTable = *struct {
-	Index map[string]int
+	Index object.Index
 	Ints  int
 	Keys  []string
 	Vals  []any

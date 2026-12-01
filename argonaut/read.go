@@ -26,7 +26,7 @@ func parseFast(text string) (Json, bool) {
 }
 
 type table = struct {
-	Index map[string]int
+	Index object.Index
 	Ints  int
 	Keys  []string
 	Vals  []Json

@@ -20,20 +20,19 @@ package object
 import (
 	"cmp"
 	"iter"
-	"maps"
 	"math"
 	"slices"
 )
 
 type table[A any] struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
 }
 
 func of[A any](m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -42,13 +41,13 @@ func of[A any](m *struct {
 }
 
 func out[A any](t *table[A]) *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
 } {
 	return (*struct {
-		Index map[string]int
+		Index Index
 		Ints  int
 		Keys  []string
 		Vals  []A
@@ -57,7 +56,7 @@ func out[A any](t *table[A]) *struct {
 
 // Empty implements Foreign.Object.empty.
 func Empty[A any]() *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -68,12 +67,12 @@ func Empty[A any]() *struct {
 // CopyST implements Foreign.Object._copyST (thawST / freezeST): an
 // independent copy.
 func CopyST[A any](m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
 }) *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -83,12 +82,12 @@ func CopyST[A any](m *struct {
 
 // RunST implements Foreign.Object.runST.
 func RunST[A any](action func() *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
 }) *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -98,12 +97,12 @@ func RunST[A any](action func() *struct {
 
 // FmapObject implements Foreign.Object._fmapObject.
 func FmapObject[A, B any](m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
 }, f func(A) B) *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []B
@@ -118,12 +117,12 @@ func FmapObject[A, B any](m *struct {
 
 // MapWithKey implements Foreign.Object._mapWithKey.
 func MapWithKey[A, B any](m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
 }, f func(string, A) B) *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []B
@@ -142,12 +141,12 @@ func MapWithKey[A, B any](m *struct {
 // already distinct, so they go in without a lookup, and its index is made
 // once, at its final size.
 func FilterWithKey[A any](keep func(string, A) bool, m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
 }) *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -157,26 +156,40 @@ func FilterWithKey[A any](keep func(string, A) bool, m *struct {
 		Keys: make([]string, 0, len(src.Keys)),
 		Vals: make([]A, 0, len(src.Keys)),
 	}
-	src.each(func(k string, v A) bool {
-		if keep(k, v) {
+	if !src.Index.built() || src.Ints >= oneArrayIndex {
+		src.each(func(k string, v A) bool {
+			if keep(k, v) {
+				kept.Keys = append(kept.Keys, k)
+				kept.Vals = append(kept.Vals, v)
+			}
+			return true
+		})
+		kept.indexAll()
+		return out(kept)
+	}
+	hashes := make([]uint32, 0, len(src.Keys))
+	for slot, k := range src.Keys {
+		if keep(k, src.Vals[slot]) {
 			kept.Keys = append(kept.Keys, k)
-			kept.Vals = append(kept.Vals, v)
+			kept.Vals = append(kept.Vals, src.Vals[slot])
+			hashes = append(hashes, src.Index.hashes[slot])
 		}
-		return true
-	})
-	kept.indexAll()
+	}
+	if len(kept.Keys) > scanLimit {
+		kept.Index = reindexing(hashes, len(hashes))
+	}
 	return out(kept)
 }
 
 // Filter implements Foreign.Object.filter: FilterWithKey of a predicate that
 // reads only the values.
 func Filter[A any](keep func(A) bool, m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
 }) *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -187,12 +200,12 @@ func Filter[A any](keep func(A) bool, m *struct {
 // Union implements Foreign.Object.union: a copy of right with left's entries
 // poked into it in left's property order, made at once with room for both.
 func Union[A any](left, right *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
 }) *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -205,10 +218,7 @@ func Union[A any](left, right *struct {
 		Vals: append(make([]A, 0, capacity), r.Vals...),
 	}
 	if capacity > scanLimit {
-		merged.Index = make(map[string]int, capacity)
-		for i, k := range merged.Keys {
-			merged.Index[k] = i
-		}
+		merged.Index = r.indexWithRoom(capacity)
 	}
 	l.each(func(k string, v A) bool {
 		merged.set(k, v)
@@ -219,7 +229,7 @@ func Union[A any](left, right *struct {
 
 // FoldM implements Foreign.Object._foldM.
 func FoldM[A, M, Z any](bind func(M) func(func(Z) M) M, f func(Z) func(string) func(A) M, mz M, m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -236,7 +246,7 @@ func FoldM[A, M, Z any](bind func(M) func(func(Z) M) M, f func(Z) func(string) f
 // first Nothing. The Maybe is a generated ADT, so its tag says Nothing; the
 // passed fromMaybe extracts a Just's value.
 func FoldSCObject[A, Z any, MZ interface{ PsTag() string }](m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -255,7 +265,7 @@ func FoldSCObject[A, Z any, MZ interface{ PsTag() string }](m *struct {
 
 // All implements Foreign.Object.all.
 func All[A any](f func(string, A) bool, m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -270,7 +280,7 @@ func All[A any](f func(string, A) bool, m *struct {
 
 // Size implements Foreign.Object.size.
 func Size[A any](m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -281,7 +291,7 @@ func Size[A any](m *struct {
 // Lookup implements Foreign.Object._lookup: the value at k, found when the
 // object holds k.
 func Lookup[A any](k string, m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -295,7 +305,7 @@ func Lookup[A any](k string, m *struct {
 
 // LookupST implements Foreign.Object._lookupST.
 func LookupST[A any](k string, m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -305,7 +315,7 @@ func LookupST[A any](k string, m *struct {
 
 // ToArrayWithKey implements Foreign.Object.toArrayWithKey.
 func ToArrayWithKey[A, B any](f func(string, A) B, m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -321,7 +331,7 @@ func ToArrayWithKey[A, B any](f func(string, A) B, m *struct {
 // FromEntries builds an object from a record's labels and values in the
 // record's assignment order (Foreign.Object.fromHomogeneous).
 func FromEntries[A any](keys []string, vals []A) *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -335,7 +345,7 @@ func FromEntries[A any](keys []string, vals []A) *struct {
 
 // Keys implements Foreign.Object.keys.
 func Keys[A any](m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -353,7 +363,7 @@ func Keys[A any](m *struct {
 
 // Entries ranges over m's keys and values in property order.
 func Entries[A any](m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -363,7 +373,7 @@ func Entries[A any](m *struct {
 
 // New implements Foreign.Object.ST.new.
 func New[A any]() *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -374,7 +384,7 @@ func New[A any]() *struct {
 // NewWithCapacity is New with room for capacity entries, so that filling it
 // with that many keys never grows its keys, values or index.
 func NewWithCapacity[A any](capacity int) *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -384,7 +394,7 @@ func NewWithCapacity[A any](capacity int) *struct {
 
 // PeekImpl implements Foreign.Object.ST.peekImpl.
 func PeekImpl[A any](k string, m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -394,12 +404,12 @@ func PeekImpl[A any](k string, m *struct {
 
 // Poke implements Foreign.Object.ST.poke: an existing key keeps its position.
 func Poke[A any](k string, v A, m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
 }) *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -411,12 +421,12 @@ func Poke[A any](k string, v A, m *struct {
 // PokeAbsent is Poke of a key that m does not hold, which Slot has just
 // told: it appends the entry without looking k up again.
 func PokeAbsent[A any](k string, v A, m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
 }) *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -427,12 +437,12 @@ func PokeAbsent[A any](k string, v A, m *struct {
 
 // Delete implements Foreign.Object.ST.delete.
 func Delete[A any](k string, m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
 }) *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -444,12 +454,12 @@ func Delete[A any](k string, m *struct {
 // Insert implements Foreign.Object.insert: a copy of m with k set to v; an
 // existing key keeps its position.
 func Insert[A any](k string, v A, m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
 }) *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -469,12 +479,12 @@ func Insert[A any](k string, v A, m *struct {
 // Remove implements Foreign.Object.delete: a copy of m without k, or m
 // itself when it has no k.
 func Remove[A any](k string, m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
 }) *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -493,12 +503,12 @@ func Remove[A any](k string, m *struct {
 // never changes. Ints marks a lent table. The object slot of a constructor
 // the accumulator does not hold is nil and stays nil.
 func Lend[A any](m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
 }) *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -512,12 +522,12 @@ func Lend[A any](m *struct {
 // InsertOwned is Insert into an object that nothing else holds, which Lend
 // handed out: it writes into m and returns it.
 func InsertOwned[A any](k string, v A, m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
 }) *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -529,12 +539,12 @@ func InsertOwned[A any](k string, v A, m *struct {
 // RemoveOwned is Remove from an object that nothing else holds, which Lend
 // handed out: it removes k from m and returns it.
 func RemoveOwned[A any](k string, m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
 }) *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -548,12 +558,12 @@ func RemoveOwned[A any](k string, m *struct {
 
 // UnsafeFreeze implements Foreign.Object.ST.Unsafe.unsafeFreeze.
 func UnsafeFreeze[A any](m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
 }) *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -563,7 +573,7 @@ func UnsafeFreeze[A any](m *struct {
 
 // UnsafeIndex implements Foreign.Object.Unsafe.unsafeIndex.
 func UnsafeIndex[A any](m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -580,7 +590,7 @@ const scanLimit = 8
 
 // Slot is the position of key k in m's Keys and Vals.
 func Slot[A any](m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
@@ -589,9 +599,8 @@ func Slot[A any](m *struct {
 }
 
 func (t *table[A]) slot(k string) (int, bool) {
-	if t.Index != nil {
-		i, ok := t.Index[k]
-		return i, ok
+	if t.Index.built() {
+		return t.Index.find(t.Keys, k, hashOf(k))
 	}
 	for i, key := range t.Keys {
 		if key == k {
@@ -607,16 +616,16 @@ func fresh[A any](capacity int) *table[A] {
 		Vals: make([]A, 0, capacity),
 	}
 	if capacity > scanLimit {
-		t.Index = make(map[string]int, capacity)
+		t.Index = reindexing(make([]uint32, 0, capacity), capacity)
 	}
 	return t
 }
 
 // clone copies t's index whole, which is several times faster than
-// inserting its keys one by one into a new map.
+// inserting its keys one by one into a new index.
 func (t *table[A]) clone() *table[A] {
 	return &table[A]{
-		Index: maps.Clone(t.Index),
+		Index: t.Index.clone(),
 		Ints:  t.Ints &^ lent,
 		Keys:  slices.Clone(t.Keys),
 		Vals:  slices.Clone(t.Vals),
@@ -646,30 +655,59 @@ func sharing[A, B any](t *table[A], vals []B) *table[B] {
 	return &table[B]{Index: t.Index, Ints: t.Ints &^ lent, Keys: t.Keys, Vals: vals}
 }
 
+// set hashes k once, to look it up and to index it when it is new.
 func (t *table[A]) set(k string, v A) {
-	if i, ok := t.slot(k); ok {
+	if !t.Index.built() {
+		if i, ok := t.slot(k); ok {
+			t.Vals[i] = v
+			return
+		}
+		t.add(k, v)
+		return
+	}
+	h := hashOf(k)
+	if i, ok := t.Index.find(t.Keys, k, h); ok {
 		t.Vals[i] = v
 		return
 	}
-	t.add(k, v)
+	t.addHashed(k, h, v)
 }
 
 // add appends an entry for a key that t does not hold.
 func (t *table[A]) add(k string, v A) {
+	if t.Index.built() {
+		t.addHashed(k, hashOf(k), v)
+		return
+	}
 	if isArrayIndex(k) {
 		t.Ints += oneArrayIndex
 	}
 	t.Keys = append(t.Keys, k)
 	t.Vals = append(t.Vals, v)
-	switch {
-	case t.Index != nil:
-		t.Index[k] = len(t.Keys) - 1
-	case len(t.Keys) > scanLimit:
-		t.Index = make(map[string]int, 2*len(t.Keys))
-		for i, key := range t.Keys {
-			t.Index[key] = i
-		}
+	if len(t.Keys) > scanLimit {
+		t.Index = indexing(t.Keys, 2*len(t.Keys))
 	}
+}
+
+// addHashed appends an entry for a key that t, which has an index, does not
+// hold, and whose hash is h.
+func (t *table[A]) addHashed(k string, h uint32, v A) {
+	if isArrayIndex(k) {
+		t.Ints += oneArrayIndex
+	}
+	t.Keys = append(t.Keys, k)
+	t.Vals = append(t.Vals, v)
+	t.Index.add(h)
+}
+
+// indexWithRoom is a copy of t's index, or a new one of its keys, with room
+// for capacity entries.
+func (t *table[A]) indexWithRoom(capacity int) Index {
+	if !t.Index.built() {
+		return indexing(t.Keys, capacity)
+	}
+	hashes := append(make([]uint32, 0, capacity), t.Index.hashes...)
+	return reindexing(hashes, capacity)
 }
 
 // indexAll counts and indexes the distinct keys of a table built without
@@ -683,10 +721,7 @@ func (t *table[A]) indexAll() {
 	if len(t.Keys) <= scanLimit {
 		return
 	}
-	t.Index = make(map[string]int, len(t.Keys))
-	for i, k := range t.Keys {
-		t.Index[k] = i
-	}
+	t.Index = indexing(t.Keys, len(t.Keys))
 }
 
 // order is the slots of t in property order: the array-index keys by value,
@@ -757,13 +792,10 @@ func (t *table[A]) remove(k string) {
 	var zero A
 	t.Vals[len(t.Vals)-1] = zero
 	t.Vals = t.Vals[:len(t.Vals)-1]
-	if t.Index == nil {
+	if !t.Index.built() {
 		return
 	}
-	delete(t.Index, k)
-	for j := i; j < len(t.Keys); j++ {
-		t.Index[t.Keys[j]] = j
-	}
+	t.Index = t.Index.without(i)
 }
 
 // each visits the entries in property order until yield returns false.
@@ -791,22 +823,19 @@ func (t *table[A]) eachInPropertyOrder(yield func(string, A) bool) {
 // m takes over: a parser that builds its tables in chunks of its own fills
 // them without copying the entries again.
 func Adopt[A any](m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []A
 }, keys []string, vals []A) {
 	t := of(m)
-	t.Keys, t.Vals, t.Ints, t.Index = keys, vals, 0, nil
+	t.Keys, t.Vals, t.Ints, t.Index = keys, vals, 0, Index{}
 	for _, k := range keys {
 		if isArrayIndex(k) {
 			t.Ints += oneArrayIndex
 		}
 	}
 	if len(keys) > scanLimit {
-		t.Index = make(map[string]int, len(keys))
-		for i, k := range keys {
-			t.Index[k] = i
-		}
+		t.Index = indexing(keys, len(keys))
 	}
 }

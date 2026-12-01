@@ -8,7 +8,7 @@ import (
 )
 
 func build(entries ...string) *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []string
@@ -116,7 +116,7 @@ func TestTablesFindKeysBeforeAndAfterTheyOutgrowScanning(t *testing.T) {
 		key := string(rune('a' + i))
 		keys = append(keys, key)
 		Poke(key, i, m)
-		if (m.Index != nil) != (len(m.Keys) > scanLimit) {
+		if m.Index.built() != (len(m.Keys) > scanLimit) {
 			t.Fatalf("with %d keys Index is %v", len(m.Keys), m.Index)
 		}
 		for j, earlier := range keys {
@@ -132,7 +132,7 @@ func TestTablesFindKeysBeforeAndAfterTheyOutgrowScanning(t *testing.T) {
 
 func TestScannedTablesDeleteAndCopy(t *testing.T) {
 	m := FromEntries([]string{"x", "y", "z", "y"}, []int{1, 2, 3, 4})
-	if m.Index != nil || !reflect.DeepEqual(m.Keys, []string{"x", "y", "z"}) || UnsafeIndex(m, "y") != 4 {
+	if m.Index.built() || !reflect.DeepEqual(m.Keys, []string{"x", "y", "z"}) || UnsafeIndex(m, "y") != 4 {
 		t.Fatalf("FromEntries = %+v", *m)
 	}
 	c := CopyST(m)
@@ -143,7 +143,7 @@ func TestScannedTablesDeleteAndCopy(t *testing.T) {
 }
 
 func entries(m *struct {
-	Index map[string]int
+	Index Index
 	Ints  int
 	Keys  []string
 	Vals  []string
@@ -155,7 +155,7 @@ func TestInsertAndRemoveLeaveTheirSourceUnchanged(t *testing.T) {
 	small := build("a", "b")
 	large := build("a", "b", "c", "d", "e", "f", "g", "h", "i", "j")
 	for _, m := range []*struct {
-		Index map[string]int
+		Index Index
 		Ints  int
 		Keys  []string
 		Vals  []string
@@ -256,7 +256,7 @@ func TestNewWithCapacityFillsWithoutGrowing(t *testing.T) {
 		keys[i] = "key" + strconv.Itoa(i)
 	}
 	var m *struct {
-		Index map[string]int
+		Index Index
 		Ints  int
 		Keys  []string
 		Vals  []int
@@ -296,7 +296,7 @@ func TestCopiesOfIndexedTablesKeepTheirOwnIndex(t *testing.T) {
 
 func TestLendingTheEmptySlotOfAnotherConstructorKeepsItEmpty(t *testing.T) {
 	var absent *struct {
-		Index map[string]int
+		Index Index
 		Ints  int
 		Keys  []string
 		Vals  []int

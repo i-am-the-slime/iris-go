@@ -3,7 +3,7 @@ package direct
 import "github.com/i-am-the-slime/iris-go/object"
 
 type foreignObject = *struct {
-	Index map[string]int
+	Index object.Index
 	Ints  int
 	Keys  []string
 	Vals  []any
@@ -28,7 +28,7 @@ func ForeignField(record any, key string) any {
 // entries in insertion order that stops at the first Nothing, for which
 // justValue reports nil.
 func FoldSCObject[A, Z, M any](m *struct {
-	Index map[string]int
+	Index object.Index
 	Ints  int
 	Keys  []string
 	Vals  []A
