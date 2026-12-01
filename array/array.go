@@ -146,7 +146,12 @@ func Concat[T any](xss [][]T) []T {
 // order of xs, as purescript-arrays' sort-based nub keeps them, found with a
 // set in linear time instead.
 func NubComparable[T comparable](xs []T) []T {
-	seen := make(map[T]struct{})
+	if ints, isInts := any(xs).([]int); isInts {
+		if dense, isDense := nubDenseInts(ints); isDense {
+			return any(dense).([]T)
+		}
+	}
+	seen := make(map[T]struct{}, min(len(xs), nubSetHint))
 	out := []T{}
 	for _, x := range xs {
 		if _, found := seen[x]; !found {
@@ -526,4 +531,32 @@ func Extend[A, B any](f func([]A) B, xs []A) []B {
 		out[i] = f(xs[i:len(xs):len(xs)])
 	}
 	return out
+}
+
+// nubSetHint caps the room NubComparable's set starts with, so that a long
+// array of few distinct elements does not reserve a set its length.
+const nubSetHint = 4096
+
+// nubDenseInts is NubComparable for Ints that lie within a span not much
+// wider than the array is long, marked in a bitset instead of a hash set.
+func nubDenseInts(xs []int) ([]int, bool) {
+	if len(xs) == 0 {
+		return []int{}, true
+	}
+	low, high := slices.Min(xs), slices.Max(xs)
+	span := uint(high) - uint(low)
+	if span >= uint(8*len(xs)+512) {
+		return nil, false
+	}
+	seen := make([]uint64, span/64+1)
+	out := make([]int, 0, min(len(xs), int(span)+1))
+	for _, x := range xs {
+		offset := uint(x) - uint(low)
+		word, bit := offset/64, uint64(1)<<(offset%64)
+		if seen[word]&bit == 0 {
+			seen[word] |= bit
+			out = append(out, x)
+		}
+	}
+	return out, true
 }

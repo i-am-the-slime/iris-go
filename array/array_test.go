@@ -1,6 +1,7 @@
 package array
 
 import (
+	"math"
 	"reflect"
 	"slices"
 	"testing"
@@ -202,5 +203,19 @@ func TestGroupByComparesWithTheFirstOfEachRun(t *testing.T) {
 	}
 	if empty := GroupBy(within, []int{}); empty == nil || len(empty) != 0 {
 		t.Fatalf("GroupBy of nothing = %#v", empty)
+	}
+}
+
+func TestNubComparableOfWidelySpreadIntsKeepsFirstOccurrencesInOrder(t *testing.T) {
+	spread := []int{math.MaxInt, 5, math.MinInt, 5, math.MaxInt, -7}
+	if got := NubComparable(spread); !slices.Equal(got, []int{math.MaxInt, 5, math.MinInt, -7}) {
+		t.Fatalf("NubComparable = %v", got)
+	}
+	dense := []int{-3, 70, -3, 0, 70, 129, 0}
+	if got := NubComparable(dense); !slices.Equal(got, []int{-3, 70, 0, 129}) {
+		t.Fatalf("NubComparable = %v", got)
+	}
+	if got := NubComparable([]int{}); got == nil || len(got) != 0 {
+		t.Fatalf("NubComparable = %#v", got)
 	}
 }
