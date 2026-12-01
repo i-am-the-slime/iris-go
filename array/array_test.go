@@ -219,3 +219,31 @@ func TestNubComparableOfWidelySpreadIntsKeepsFirstOccurrencesInOrder(t *testing.
 		t.Fatalf("NubComparable = %#v", got)
 	}
 }
+
+func TestSortIntsCountsNarrowRangesAndComparesWideOnes(t *testing.T) {
+	for _, xs := range [][]int{
+		{3, 1, 2},
+		func() []int {
+			xs := make([]int, 2000)
+			for k := range xs {
+				xs[k] = (k*73+19)%199 - 50
+			}
+			return xs
+		}(),
+		func() []int {
+			xs := make([]int, 300)
+			for k := range xs {
+				xs[k] = (k * 7919) % 1000003 * (1 - 2*(k%2))
+			}
+			return xs
+		}(),
+		{math.MaxInt, math.MinInt, 0, 5, -5, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65},
+	} {
+		want := slices.Clone(xs)
+		slices.Sort(want)
+		SortInts(xs)
+		if !slices.Equal(xs, want) {
+			t.Fatalf("SortInts = %v, want %v", xs, want)
+		}
+	}
+}

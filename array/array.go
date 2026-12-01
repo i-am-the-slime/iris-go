@@ -560,3 +560,35 @@ func nubDenseInts(xs []int) ([]int, bool) {
 	}
 	return out, true
 }
+
+// SortInts sorts xs in place, ascending. Many Ints that span a range no wider
+// than a few times their count, as small keys and counts do, are counted
+// instead of compared: one pass to count each value and one to write them back.
+func SortInts(xs []int) {
+	if len(xs) < 64 {
+		slices.Sort(xs)
+		return
+	}
+	lowest, highest := xs[0], xs[0]
+	for _, x := range xs {
+		lowest = min(lowest, x)
+		highest = max(highest, x)
+	}
+	span := uint(highest) - uint(lowest)
+	if span >= uint(4*len(xs)) {
+		slices.Sort(xs)
+		return
+	}
+	counts := make([]int32, span+1)
+	for _, x := range xs {
+		counts[uint(x)-uint(lowest)]++
+	}
+	at := 0
+	for offset, count := range counts {
+		value := lowest + offset
+		for range count {
+			xs[at] = value
+			at++
+		}
+	}
+}
