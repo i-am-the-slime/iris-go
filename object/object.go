@@ -136,6 +136,87 @@ func MapWithKey[A, B any](m *struct {
 	return out(sharing(src, vals))
 }
 
+// FilterWithKey implements Foreign.Object.filterWithKey: a new object of the
+// entries of m that keep holds for, which visits them in property order, as
+// the library's fold that pokes them into a new object does. Its keys are
+// already distinct, so they go in without a lookup, and its index is made
+// once, at its final size.
+func FilterWithKey[A any](keep func(string, A) bool, m *struct {
+	Index map[string]int
+	Ints  int
+	Keys  []string
+	Vals  []A
+}) *struct {
+	Index map[string]int
+	Ints  int
+	Keys  []string
+	Vals  []A
+} {
+	src := of(m)
+	kept := &table[A]{
+		Keys: make([]string, 0, len(src.Keys)),
+		Vals: make([]A, 0, len(src.Keys)),
+	}
+	src.each(func(k string, v A) bool {
+		if keep(k, v) {
+			kept.Keys = append(kept.Keys, k)
+			kept.Vals = append(kept.Vals, v)
+		}
+		return true
+	})
+	kept.indexAll()
+	return out(kept)
+}
+
+// Filter implements Foreign.Object.filter: FilterWithKey of a predicate that
+// reads only the values.
+func Filter[A any](keep func(A) bool, m *struct {
+	Index map[string]int
+	Ints  int
+	Keys  []string
+	Vals  []A
+}) *struct {
+	Index map[string]int
+	Ints  int
+	Keys  []string
+	Vals  []A
+} {
+	return FilterWithKey(func(_ string, v A) bool { return keep(v) }, m)
+}
+
+// Union implements Foreign.Object.union: a copy of right with left's entries
+// poked into it in left's property order, made at once with room for both.
+func Union[A any](left, right *struct {
+	Index map[string]int
+	Ints  int
+	Keys  []string
+	Vals  []A
+}) *struct {
+	Index map[string]int
+	Ints  int
+	Keys  []string
+	Vals  []A
+} {
+	l, r := of(left), of(right)
+	capacity := len(l.Keys) + len(r.Keys)
+	merged := &table[A]{
+		Ints: r.Ints &^ lent,
+		Keys: append(make([]string, 0, capacity), r.Keys...),
+		Vals: append(make([]A, 0, capacity), r.Vals...),
+	}
+	if capacity > scanLimit {
+		merged.Index = make(map[string]int, capacity)
+		for i, k := range merged.Keys {
+			merged.Index[k] = i
+		}
+	}
+	l.each(func(k string, v A) bool {
+		merged.set(k, v)
+		return true
+	})
+	return out(merged)
+}
+
 // FoldM implements Foreign.Object._foldM.
 func FoldM[A, M, Z any](bind func(M) func(func(Z) M) M, f func(Z) func(string) func(A) M, mz M, m *struct {
 	Index map[string]int
@@ -588,6 +669,23 @@ func (t *table[A]) add(k string, v A) {
 		for i, key := range t.Keys {
 			t.Index[key] = i
 		}
+	}
+}
+
+// indexAll counts and indexes the distinct keys of a table built without
+// either, as add would have one by one.
+func (t *table[A]) indexAll() {
+	for _, k := range t.Keys {
+		if isArrayIndex(k) {
+			t.Ints += oneArrayIndex
+		}
+	}
+	if len(t.Keys) <= scanLimit {
+		return
+	}
+	t.Index = make(map[string]int, len(t.Keys))
+	for i, k := range t.Keys {
+		t.Index[k] = i
 	}
 }
 
