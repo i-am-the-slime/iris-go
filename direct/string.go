@@ -1,6 +1,7 @@
 package direct
 
 import (
+	"math"
 	"unicode/utf8"
 	"unsafe"
 
@@ -33,6 +34,25 @@ func CodePointsFromArray(_ any, codePoints []int) string {
 		}
 	}
 	return unsafe.String(unsafe.SliceData(out), len(out))
+}
+
+// SumCodePointArray is SumCodePoints(CodePointsFromArray(nil, points), initial)
+// without building the text where every point is a scalar value, which the
+// text holds as it is.
+// A surrogate is a point whose bits above the low eleven are surrogateTag.
+const surrogateTag = 0xD800 >> 11
+
+func SumCodePointArray(points []int, initial int) int {
+	total, lowestTag, highest := initial, uint(math.MaxUint), uint(0)
+	for _, point := range points {
+		total += point
+		lowestTag = min(lowestTag, uint(point>>11)^surrogateTag)
+		highest = max(highest, uint(point))
+	}
+	if lowestTag == 0 || highest > utf8.MaxRune {
+		return prim.SumCodePoints(CodePointsFromArray(nil, points), initial)
+	}
+	return total
 }
 
 // encodedLength is the number of bytes the code points take in UTF-8, as long

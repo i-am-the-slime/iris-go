@@ -145,20 +145,27 @@ func SumCodePoints(s string, initial int) int {
 			return short
 		}
 	}
+	return sumCodePointPrefix(len(s), s, initial)
+}
+
+// sumCodePointPrefix adds up the first count code points of s, each as
+// DecodeRune reads it.
+func sumCodePointPrefix(count int, s string, initial int) int {
 	total := initial
-	for offset := 0; offset < len(s); {
+	for offset, points := 0, 0; offset < len(s) && points < count; points++ {
 		first := s[offset]
 		switch {
 		case first < utf8.RuneSelf:
 			total += int(first)
 			offset++
-			for offset+8 <= len(s) {
+			for points+9 <= count && offset+8 <= len(s) {
 				word := eightBytes(s, offset)
 				if !allAscii(word) {
 					break
 				}
 				total += asciiByteSum(word)
 				offset += 8
+				points += 8
 			}
 		case first >= 0xC2 && first < 0xE0 && offset+1 < len(s) && s[offset+1]&0xC0 == 0x80:
 			total += int(first&0x1F)<<6 | int(s[offset+1]&0x3F)
@@ -442,4 +449,37 @@ func ToUTF8(s string) string {
 // the loop: the string shares b's bytes instead of copying them.
 func BufferString(b []byte) string {
 	return unsafe.String(unsafe.SliceData(b), len(b))
+}
+
+// SumJoinedCodePoints is SumCodePoints(Concat(parts...), initial) without
+// joining the parts, which add up apart unless a lone trailing surrogate
+// starts one, which may join a leading one the part before ends in.
+func SumJoinedCodePoints(parts []string, initial int) int {
+	total := initial
+	for _, part := range parts {
+		if startsWithTrailingSurrogate(part) {
+			return SumCodePoints(Concat(parts...), initial)
+		}
+		if len(part) < 8 {
+			short, high := total, byte(0)
+			for at := 0; at < len(part); at++ {
+				high |= part[at]
+				short += int(part[at])
+			}
+			if high < utf8.RuneSelf {
+				total = short
+				continue
+			}
+		}
+		total = SumCodePoints(part, total)
+	}
+	return total
+}
+
+// SumCodePointPrefix is SumCodePoints of the first count code points of s,
+// what Data.String.CodePoints.take keeps, without taking them: the prefix
+// take replaces each invalid byte of with U+FFFD, which is how DecodeRune
+// reads it.
+func SumCodePointPrefix(count int, s string, initial int) int {
+	return sumCodePointPrefix(count, s, initial)
 }

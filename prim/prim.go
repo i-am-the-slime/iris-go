@@ -10,6 +10,7 @@ import (
 	"math/bits"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 	"unsafe"
 )
 
@@ -255,6 +256,76 @@ func AppendShowString(b []byte, s string) []byte {
 	b = append(b, s[start:]...)
 	return append(b, '"')
 }
+
+// SumShownCodePoints is SumCodePoints(ShowString(s), initial) without building
+// the shown text where s is ASCII: the quotes, and each byte or its escape.
+// Eight bytes at a time with nothing to escape, a byte below 0x20 gains a
+// borrow when 0x20 is taken from it, and a quote, backslash or DEL is a zero
+// byte of the word XORed with it; a borrow marks only bytes from the first
+// such on, which are then looked at one by one.
+func SumShownCodePoints(s string, initial int) int {
+	const ones, highBits = 0x0101010101010101, 0x8080808080808080
+	zeroAt := func(word uint64) uint64 {
+		return (word - ones) &^ word & highBits
+	}
+	total := initial + 2*'"'
+	offset := 0
+	for ; offset+8 <= len(s); offset += 8 {
+		word := eightBytes(s, offset)
+		escaped := zeroAt(word^ones*'"') | zeroAt(word^ones*'\\') | zeroAt(word^ones*0x7F) |
+			(word-ones*0x20)&^word&highBits
+		if !allAscii(word) {
+			return SumCodePoints(ShowString(s), initial)
+		}
+		if escaped == 0 {
+			total += asciiByteSum(word)
+			continue
+		}
+		for at := offset; at < offset+8; at++ {
+			total += shownASCII(s, at)
+		}
+	}
+	for ; offset < len(s); offset++ {
+		if s[offset] >= utf8.RuneSelf {
+			return SumCodePoints(ShowString(s), initial)
+		}
+		total += shownASCII(s, offset)
+	}
+	return total
+}
+
+// shownASCII adds up the code points ShowString writes for the ASCII byte at
+// offset: the byte, or its escape, and `\&` after a decimal escape that a
+// digit follows.
+func shownASCII(s string, offset int) int {
+	shown := shownSums[s[offset]]
+	total := int(shown &^ decimalEscape)
+	if next := offset + 1; shown&decimalEscape != 0 && next < len(s) && s[next] >= '0' && s[next] <= '9' {
+		total += '\\' + '&'
+	}
+	return total
+}
+
+// shownSums holds, for each ASCII byte, the sum of the code points ShowString
+// writes for it, with decimalEscape set where that is a decimal escape.
+var shownSums = func() (sums [utf8.RuneSelf]uint16) {
+	for c := range utf8.RuneSelf {
+		var buffer [8]byte
+		shown, decimal := appendEscaped(buffer[:0], byte(c), '"')
+		if c >= 0x20 && c != 0x7F && c != '"' && c != '\\' {
+			shown, decimal = []byte{byte(c)}, false
+		}
+		for _, b := range shown {
+			sums[c] += uint16(b)
+		}
+		if decimal {
+			sums[c] |= decimalEscape
+		}
+	}
+	return sums
+}()
+
+const decimalEscape = 1 << 15
 
 // appendEscaped appends the escape Data.Show writes for c, a quote, a backslash
 // or a control character: a named escape, or else a decimal one, which it

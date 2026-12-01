@@ -7,6 +7,8 @@ import (
 	"testing"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/i-am-the-slime/iris-go/prim"
 )
 
 // The code point operations walk only the prefix they need. Each is compared
@@ -140,6 +142,15 @@ func TestCodePointWalksAgreeWithTheWholeStringConversion(t *testing.T) {
 			if got := CodePointCountPrefix(nil, nil, predicate, s); got != want {
 				t.Errorf("CodePointCountPrefix(stop %d, %q) = %d, want %d", stop, s, got, want)
 			}
+		}
+	}
+}
+
+func TestSummedCodePointArraysAddWhatTheirTextHolds(t *testing.T) {
+	arrays := [][]int{{}, {97, 0x1F600, 0xE9}, {0xD83D, 0xDE00, 65}, {0xDC00}, {-1, 66}, {0x110000}, {0x10FFFF, 0xE000, 0xD7FF}}
+	for _, points := range arrays {
+		if got, want := SumCodePointArray(points, 5), prim.SumCodePoints(CodePointsFromArray(nil, points), 5); got != want {
+			t.Errorf("SumCodePointArray(%x) = %d, want %d", points, got, want)
 		}
 	}
 }
