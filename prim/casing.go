@@ -1,9 +1,10 @@
 package prim
 
 import (
-	"strings"
+	"encoding/binary"
 	"unicode"
 	"unicode/utf8"
+	"unsafe"
 )
 
 // String.prototype.toUpperCase and toLowerCase use Unicode's full case
@@ -15,8 +16,8 @@ import (
 // surrogate has no case and stays as it is.
 
 func StringToUpper(s string) string {
-	if isASCII(s) {
-		return strings.ToUpper(s)
+	if IsASCII(s) {
+		return asciiCaseMapped(s, 'a', 'z')
 	}
 	var out Builder
 	out.Grow(len(s))
@@ -31,8 +32,8 @@ func StringToUpper(s string) string {
 }
 
 func StringToLower(s string) string {
-	if isASCII(s) {
-		return strings.ToLower(s)
+	if IsASCII(s) {
+		return asciiCaseMapped(s, 'A', 'Z')
 	}
 	var out Builder
 	out.Grow(len(s))
@@ -49,13 +50,43 @@ func StringToLower(s string) string {
 	return out.String()
 }
 
-func isASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= utf8.RuneSelf {
-			return false
-		}
+// asciiCaseMapped is ASCII text with each letter from first to last, the
+// letters of one case, flipped to the other: s itself when it holds none.
+// Eight bytes at a time, a byte at or after first gains a high bit from
+// adding 0x80-first, one after last from adding 0x80-last-1, and a letter is
+// a byte that gains the first and not the second; ASCII bytes cannot carry.
+func asciiCaseMapped(s string, first byte, last byte) string {
+	const ones, highBits = 0x0101010101010101, 0x8080808080808080
+	atFirst := ones * uint64(0x80-first)
+	afterLast := ones * uint64(0x80-last-1)
+	letters := func(word uint64) uint64 {
+		return (word + atFirst) &^ (word + afterLast) & highBits
 	}
-	return true
+	start := 0
+	for start+8 <= len(s) && letters(eightBytes(s, start)) == 0 {
+		start += 8
+	}
+	for start < len(s) && (s[start] < first || s[start] > last) {
+		start++
+	}
+	if start == len(s) {
+		return s
+	}
+	out := make([]byte, len(s))
+	copy(out, s[:start])
+	offset := start
+	for ; offset+8 <= len(s); offset += 8 {
+		word := eightBytes(s, offset)
+		binary.LittleEndian.PutUint64(out[offset:], word^letters(word)>>2)
+	}
+	for ; offset < len(s); offset++ {
+		c := s[offset]
+		if first <= c && c <= last {
+			c ^= 0x20
+		}
+		out[offset] = c
+	}
+	return unsafe.String(unsafe.SliceData(out), len(out))
 }
 
 // isFinalSigma is SpecialCasing's Final_Sigma condition for the Σ at offset:

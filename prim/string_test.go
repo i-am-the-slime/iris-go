@@ -4,6 +4,7 @@ import (
 	"math"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -395,6 +396,42 @@ func TestStringReplaceAllExpandsDollarPatternsPerMatch(t *testing.T) {
 	for _, c := range cases {
 		if got := StringReplaceAll(c.pattern, c.replacement, c.s); got != c.want {
 			t.Errorf("StringReplaceAll(%q, %q, %q) = %q, want %q", c.pattern, c.replacement, c.s, got, c.want)
+		}
+	}
+}
+
+func TestSearchTextFindsWhatStringsIndexFinds(t *testing.T) {
+	texts := []string{
+		strings.Repeat("a", 10000) + "needle",
+		strings.Repeat("a", 300) + "absen" + strings.Repeat("b", 200) + "absent",
+		strings.Repeat("eeeeeeeeex", 100) + "exe",
+		strings.Repeat("ab", 50),
+		strings.Repeat("😀é", 40) + "absent" + strings.Repeat("😀", 9),
+	}
+	patterns := []string{"needle", "absent", "exe", "ab", "ba", "aaaa", "x", "😀é", "zz", strings.Repeat("a", 70)}
+	for _, text := range texts {
+		for _, pattern := range patterns {
+			if got, want := searchText(text, pattern), strings.Index(text, pattern); got != want {
+				t.Errorf("searchText(%.20q…, %q) = %d, want %d", text, pattern, got, want)
+			}
+		}
+	}
+}
+
+func TestCharArraysHoldTheCodeUnits(t *testing.T) {
+	for _, text := range []string{"", "plain", "Hello_éàü_😀_" + loneLeading + "x" + loneTrailing + "\xff\xe2\x82z", strings.Repeat("ü😀a", 30)} {
+		chars := StringToCharArray(text)
+		units := codeUnits(text)
+		if len(chars) != len(units) {
+			t.Fatalf("StringToCharArray(%q) has %d chars, want %d", text, len(chars), len(units))
+		}
+		for index, unit := range units {
+			if chars[index] != rune(unit) {
+				t.Errorf("StringToCharArray(%q)[%d] = %x, want %x", text, index, chars[index], unit)
+			}
+		}
+		if got, want := CharArrayToString(chars), FromCodeUnits(units); got != want {
+			t.Errorf("CharArrayToString(StringToCharArray(%q)) = %q, want %q", text, got, want)
 		}
 	}
 }

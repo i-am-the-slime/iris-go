@@ -182,7 +182,7 @@ func plainIndex(pattern string, s string) (index int, decided bool) {
 	if pattern == "" || !plainPattern(pattern) {
 		return 0, false
 	}
-	at := strings.Index(s, pattern)
+	at := searchText(s, pattern)
 	if at < 0 {
 		return -1, true
 	}
@@ -228,7 +228,7 @@ func codeUnitIndex(pattern string, startAt int, s string) (index int, found bool
 		offset += size
 		units++
 	}
-	at := strings.Index(s[offset:], pattern)
+	at := searchText(s[offset:], pattern)
 	if at < 0 {
 		return 0, false, ValidString(s[offset:])
 	}

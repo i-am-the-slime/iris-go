@@ -2,6 +2,7 @@ package direct
 
 import (
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/i-am-the-slime/iris-go/prim"
 )
@@ -16,11 +17,41 @@ func CodePointSingleton(_ any, codePoint int) string {
 
 // CodePointsFromArray implements Data.String.CodePoints._fromCodePointArray.
 func CodePointsFromArray(_ any, codePoints []int) string {
-	out := make([]byte, 0, len(codePoints))
+	out := make([]byte, 0, encodedLength(codePoints))
 	for _, codePoint := range codePoints {
-		out = prim.AppendRune(out, rune(codePoint))
+		switch point := uint(codePoint); {
+		case point < utf8.RuneSelf:
+			out = append(out, byte(point))
+		case point < 0x800:
+			out = append(out, 0xC0|byte(point>>6), 0x80|byte(point)&0x3F)
+		case point < 0x10000 && (point < 0xD800 || point > 0xDFFF):
+			out = append(out, 0xE0|byte(point>>12), 0x80|byte(point>>6)&0x3F, 0x80|byte(point)&0x3F)
+		case point > 0xFFFF && point <= utf8.MaxRune:
+			out = append(out, 0xF0|byte(point>>18), 0x80|byte(point>>12)&0x3F, 0x80|byte(point>>6)&0x3F, 0x80|byte(point)&0x3F)
+		default:
+			out = prim.AppendRune(out, rune(codePoint))
+		}
 	}
-	return string(out)
+	return unsafe.String(unsafe.SliceData(out), len(out))
+}
+
+// encodedLength is the number of bytes the code points take in UTF-8, as long
+// as each is one; anything else takes the three of U+FFFD or a lone surrogate.
+func encodedLength(codePoints []int) int {
+	length := 0
+	for _, codePoint := range codePoints {
+		switch {
+		case uint(codePoint) < utf8.RuneSelf:
+			length++
+		case uint(codePoint) < 0x800:
+			length += 2
+		case uint(codePoint) < 0x10000 || codePoint > utf8.MaxRune:
+			length += 3
+		default:
+			length += 4
+		}
+	}
+	return length
 }
 
 // ToCodePointArray implements Data.String.CodePoints._toCodePointArray.
@@ -88,14 +119,14 @@ func CodePointCountPrefix(_ any, _ any, predicate func(int) bool, s string) int 
 
 // CodePointTake implements Data.String.CodePoints._take.
 func CodePointTake(_ any, count int, s string) string {
-	seen := 0
-	for offset := range prim.Characters(s) {
-		if seen >= count {
-			return validPrefix(s[:offset])
-		}
-		seen++
+	offset, valid := prim.CodePointBoundary(s, count)
+	switch {
+	case offset >= len(s):
+		return s
+	case valid:
+		return s[:offset]
 	}
-	return s
+	return validPrefix(s[:offset])
 }
 
 // CodePointAt0 implements Data.String.CodePoints._unsafeCodePointAt0.

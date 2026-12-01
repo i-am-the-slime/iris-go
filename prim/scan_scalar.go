@@ -9,6 +9,10 @@ func wholeCharacterPrefix(s string, limit int) (offset int, units int) {
 	return 0, 0
 }
 
+func wholeCodePointPrefix(s string, limit int) (offset int, points int) {
+	return 0, 0
+}
+
 func wideCodeUnits(text string, length int) (units []uint16, starts []int32) {
 	return scalarWideCodeUnits(text, length)
 }

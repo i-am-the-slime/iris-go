@@ -11,6 +11,7 @@ package prim
 
 import (
 	"math"
+	"math/bits"
 	"strconv"
 	"strings"
 	"unicode"
@@ -111,6 +112,9 @@ func NumberFromString(s string, isFinite func(float64) bool) (float64, bool) {
 }
 
 func parseFloatPrefix(s string) float64 {
+	if n, read := plainDecimalPrefix(s); read {
+		return n
+	}
 	trimmed := strings.TrimLeftFunc(s, isJSWhitespace)
 	unsigned := strings.TrimLeft(trimmed, "+-")
 	if len(trimmed)-len(unsigned) > 1 {
@@ -126,6 +130,81 @@ func parseFloatPrefix(s string) float64 {
 	}
 	n, _ := strconv.ParseFloat(literal, 64)
 	return math.Copysign(n, boolSign(negative))
+}
+
+// plainDecimalPrefix reads the common cases of parseFloatPrefix without
+// trimming and without strconv: a word, which reads as NaN, and a decimal of
+// at most 19 digits, an exponent aside, that is exactly the quotient or
+// product of two doubles, a mantissa below 2^53 and a power of ten up to
+// 10^22, which one division or multiplication rounds correctly. It reports
+// false for anything else.
+func plainDecimalPrefix(s string) (float64, bool) {
+	at := 0
+	sign := 1.0
+	if at < len(s) && (s[at] == '-' || s[at] == '+') {
+		if s[at] == '-' {
+			sign = -1
+		}
+		at++
+	}
+	if at < len(s) && isASCIILetter(s[at]) && s[at] != 'I' {
+		return math.NaN(), true
+	}
+	var mantissa uint64
+	integerStart := at
+	for ; at < len(s) && isDigit(s[at]); at++ {
+		mantissa = mantissa*10 + uint64(s[at]-'0')
+	}
+	digits, exponent := at-integerStart, 0
+	if at < len(s) && s[at] == '.' {
+		at++
+		fractionStart := at
+		for ; at < len(s) && isDigit(s[at]); at++ {
+			mantissa = mantissa*10 + uint64(s[at]-'0')
+		}
+		digits += at - fractionStart
+		exponent = fractionStart - at
+	}
+	if digits == 0 || digits > 19 || mantissa >= 1<<53 {
+		return 0, false
+	}
+	if at+1 < len(s) && (s[at] == 'e' || s[at] == 'E') {
+		at++
+		exponentSign := 1
+		if s[at] == '-' || s[at] == '+' {
+			if s[at] == '-' {
+				exponentSign = -1
+			}
+			at++
+		}
+		written := 0
+		for ; at < len(s) && isDigit(s[at]) && written < 100; at++ {
+			written = written*10 + int(s[at]-'0')
+		}
+		exponent += exponentSign * written
+	}
+	switch n := float64(mantissa); {
+	case mantissa == 0:
+		return math.Copysign(0, sign), true
+	case 0 <= exponent && exponent <= 22:
+		return sign * n * exactPowersOfTen[exponent], true
+	case -22 <= exponent && exponent < 0:
+		return sign * n / exactPowersOfTen[-exponent], true
+	}
+	return 0, false
+}
+
+var exactPowersOfTen = [23]float64{
+	1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+	1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+}
+
+func isDigit(c byte) bool {
+	return '0' <= c && c <= '9'
+}
+
+func isASCIILetter(c byte) bool {
+	return 'a' <= c|0x20 && c|0x20 <= 'z'
 }
 
 // isJSWhitespace is ECMAScript WhiteSpace or LineTerminator.
@@ -216,10 +295,53 @@ func appendNumber(out []byte, n float64) ([]byte, bool) {
 	if n < 1<<53 && n == math.Trunc(n) {
 		return strconv.AppendInt(out, int64(n), 10), true
 	}
+	if n < shortFractionBound && isShortFraction(n) {
+		return appendShortFraction(out, n), false
+	}
 	var buffer [24]byte
 	digits, point := shortestDigits(buffer[:0], n)
 	return appendDecimal(out, digits, point)
 }
+
+// A number below shortFractionBound whose fraction is a multiple of 2^-10
+// has at most 5 integer and 10 fractional digits written out exactly, and
+// two numbers of at most 15 significant digits are never the same double, so
+// that exact expansion is the shortest one that reads back as the number.
+const shortFractionBound = 1e5
+
+const fractionScale = 1 << 10
+
+func isShortFraction(n float64) bool {
+	scaled := (n - math.Trunc(n)) * fractionScale
+	return scaled == math.Trunc(scaled)
+}
+
+// appendShortFraction writes a positive number that isShortFraction: its
+// integer part, and its fraction, which in lowest terms is m/2^k, as the k
+// decimals of m×5^k.
+func appendShortFraction(out []byte, n float64) []byte {
+	whole := math.Trunc(n)
+	out = strconv.AppendInt(out, int64(whole), 10)
+	numerator, places := shortFraction(n - whole)
+	decimals := numerator * powersOfFive[places]
+	var digits [10]byte
+	for at := places - 1; at >= 0; at-- {
+		digits[at] = byte('0' + decimals%10)
+		decimals /= 10
+	}
+	out = append(out, '.')
+	return append(out, digits[:places]...)
+}
+
+// shortFraction is a fraction that isShortFraction in lowest terms, m/2^k:
+// m, and k, the number of decimals it takes.
+func shortFraction(fraction float64) (numerator int, places int) {
+	scaled := uint(fraction * fractionScale)
+	zeros := bits.TrailingZeros(scaled)
+	return int(scaled >> zeros), 10 - zeros
+}
+
+var powersOfFive = [11]int{1, 5, 25, 125, 625, 3125, 15625, 78125, 390625, 1953125, 9765625}
 
 // shortestDigits appends to digits the shortest digit string d, and returns
 // it with the decimal point position p such that 0.d × 10^p == n.

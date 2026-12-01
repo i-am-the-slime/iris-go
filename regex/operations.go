@@ -39,7 +39,9 @@ func Match[M, A any](just func(string) M, justMatches func([]M) A, nothing M, no
 	if match == nil {
 		return nothingMatches
 	}
-	return justMatches(append([]M{just(s[match[0]:match[1]])}, groups(just, nothing, s, match)...))
+	whole := make([]M, 1, len(match)/2)
+	whole[0] = just(s[match[0]:match[1]])
+	return justMatches(appendGroups(whole, just, nothing, s, match))
 }
 
 // Replace implements Data.String.Regex.replace, String.prototype.replace with
@@ -138,7 +140,10 @@ func Split(rx *Regex, s string) []string {
 }
 
 func groups[M any](just func(string) M, nothing M, s string, match []int) []M {
-	values := make([]M, 0, len(match)/2-1)
+	return appendGroups(make([]M, 0, len(match)/2-1), just, nothing, s, match)
+}
+
+func appendGroups[M any](values []M, just func(string) M, nothing M, s string, match []int) []M {
 	for group := 2; group < len(match); group += 2 {
 		if match[group] < 0 {
 			values = append(values, nothing)

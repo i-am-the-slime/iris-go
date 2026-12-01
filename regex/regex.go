@@ -107,6 +107,9 @@ func compile(source string, flags string) (*Regex, error) {
 		return nil, syntaxError(source, flags, strings.TrimPrefix(err.Error(), "error parsing regexp: "))
 	}
 	rx.pattern = pattern
+	if program := newProgram(pattern, rx.modes+rx.body); program != nil {
+		rx.pattern = program
+	}
 	rx.matchesEmpty = mayMatchEmpty(rx.modes + rx.body)
 	return rx, nil
 }

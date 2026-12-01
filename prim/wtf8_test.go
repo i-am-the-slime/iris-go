@@ -142,3 +142,22 @@ func TestIsASCIIFindsAHighBitAtEveryPosition(t *testing.T) {
 		}
 	}
 }
+
+func TestSumCodePointsAddsWhatDecodeRuneReads(t *testing.T) {
+	texts := []string{
+		"",
+		"HelloWorld_PureScript2026 HelloWorld_PureScript2026 ",
+		strings.Repeat("a😀é", 9) + "z",
+		"ascii run of sixteen" + loneLeading + "é" + loneTrailing + pair + "\xff\xc3",
+		strings.Repeat("\x7f", 40),
+	}
+	for _, text := range texts {
+		want := 7
+		for _, r := range Characters(text) {
+			want += int(r)
+		}
+		if got := SumCodePoints(text, 7); got != want {
+			t.Errorf("SumCodePoints(%q, 7) = %d, want %d", text, got, want)
+		}
+	}
+}

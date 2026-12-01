@@ -2,6 +2,8 @@ package prim
 
 import (
 	"math"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -280,5 +282,28 @@ func TestNumberMinMaxPropagateNaNOverInfinity(t *testing.T) {
 	}
 	if got := NumberMin(0, math.Copysign(0, -1)); !math.Signbit(got) {
 		t.Errorf("NumberMin(0, -0) = %v, want -0", got)
+	}
+}
+
+func TestPlainDecimalsReadAsParseFloatDoes(t *testing.T) {
+	inputs := []string{"0", "-0", "+7", "12.25", "-54.5", "3.5e2", "9.5E-3", ".5", "5.", "1e", "1e+", "1ex",
+		"0e999", "1e22", "1e23", "123456789012345678", "9007199254740993", "4.35", "0.1", "-0.000123",
+		"badnum12", "-x", "Infinity", "-Infinity", " 5", "+-5", ".", "", "-", "1.5e-22", "7e-23", "12abc", "1e1000000001"}
+	for _, input := range inputs {
+		n, read := plainDecimalPrefix(input)
+		if !read {
+			continue
+		}
+		want := math.NaN()
+		if literal := decimalLiteralPrefix(strings.TrimLeft(input, "+-")); literal != "" {
+			parsed, _ := strconv.ParseFloat(literal, 64)
+			want = parsed
+			if strings.HasPrefix(input, "-") {
+				want = -parsed
+			}
+		}
+		if math.Float64bits(n) != math.Float64bits(want) && !(math.IsNaN(n) && math.IsNaN(want)) {
+			t.Errorf("plainDecimalPrefix(%q) = %v, want %v", input, n, want)
+		}
 	}
 }

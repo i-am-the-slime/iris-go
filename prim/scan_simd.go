@@ -82,12 +82,30 @@ const (
 // dropped.
 func wholeCharacterPrefix(s string, limit int) (offset int, units int) {
 	if min(len(s), limit) >= blockSize {
-		offset, units = vectorPrefix(s, limit)
+		offset, units = vectorPrefix(s, limit, countingUnits)
 	}
 	return offset, units
 }
 
-func vectorPrefix(s string, limit int) (offset int, units int) {
+// wholeCodePointPrefix is wholeCharacterPrefix counted in code points, where
+// an astral character counts once.
+func wholeCodePointPrefix(s string, limit int) (offset int, points int) {
+	if min(len(s), limit) >= blockSize {
+		offset, points = vectorPrefix(s, limit, countingPoints)
+	}
+	return offset, points
+}
+
+// counting tells a prefix walk whether an astral character counts as its two
+// surrogates or as one code point.
+type counting bool
+
+const (
+	countingUnits  counting = true
+	countingPoints counting = false
+)
+
+func vectorPrefix(s string, limit int, counts counting) (offset int, units int) {
 	if limit >= len(s) {
 		// No prefix of s holds more code units than bytes.
 		limit = math.MaxInt
@@ -107,9 +125,13 @@ func vectorPrefix(s string, limit int) (offset int, units int) {
 			if offset+blockSize <= end && asciiBlock(bytes[offset:offset+blockSize]) {
 				errors = errors.Or(unfinished)
 				unfinished = archsimd.Uint8x16{}
-				previous = archsimd.LoadUint8x16(bytes[offset+blockSize-chunkSize : offset+blockSize])
-				units += blockSize
-				offset += blockSize
+				run := blockSize
+				for offset+run+2*blockSize <= end && asciiBlockPair(bytes[offset+run:offset+run+2*blockSize]) {
+					run += 2 * blockSize
+				}
+				units += run
+				offset += run
+				previous = archsimd.LoadUint8x16(bytes[offset-chunkSize : offset])
 				continue
 			}
 			for stop := min(offset+blockSize, end); offset < stop; offset += chunkSize {
@@ -124,7 +146,9 @@ func vectorPrefix(s string, limit int) (offset int, units int) {
 				errors = errors.Or(tables.errors(chunk, previous))
 				unfinished = chunk.SubSaturated(tables.lastCharacterStarts)
 				counted = counted.Sub(maskBytes(chunk.BitsToInt8().Greater(tables.lastContinuation)))
-				counted = counted.Sub(maskBytes(chunk.GreaterEqual(tables.fourByteStart)))
+				if counts == countingUnits {
+					counted = counted.Sub(maskBytes(chunk.GreaterEqual(tables.fourByteStart)))
+				}
 				previous = chunk
 				pending++
 				if pending == maxPendingChunks {
@@ -139,7 +163,7 @@ func vectorPrefix(s string, limit int) (offset int, units int) {
 	if errors.ReduceMax() != 0 {
 		return 0, 0
 	}
-	return beforeCutCharacter(s, offset, units)
+	return beforeCutCharacter(s, offset, units, counts)
 }
 
 func asciiBlock(block []byte) bool {
@@ -150,9 +174,20 @@ func asciiBlock(block []byte) bool {
 	return first.Or(second).Or(third.Or(fourth)).ReduceMax() < utf8.RuneSelf
 }
 
+// asciiBlockPair is asciiBlock for two blocks at once, which a long run of
+// ASCII checks with half the reductions.
+func asciiBlockPair(blocks []byte) bool {
+	blocks = blocks[:2*blockSize]
+	first := archsimd.LoadUint8x16(blocks[0:16]).Or(archsimd.LoadUint8x16(blocks[16:32]))
+	second := archsimd.LoadUint8x16(blocks[32:48]).Or(archsimd.LoadUint8x16(blocks[48:64]))
+	third := archsimd.LoadUint8x16(blocks[64:80]).Or(archsimd.LoadUint8x16(blocks[80:96]))
+	fourth := archsimd.LoadUint8x16(blocks[96:112]).Or(archsimd.LoadUint8x16(blocks[112:128]))
+	return first.Or(second).Or(third.Or(fourth)).ReduceMax() < utf8.RuneSelf
+}
+
 // beforeCutCharacter moves the end of a valid prefix that ends inside a
 // character back to that character's start.
-func beforeCutCharacter(s string, offset int, units int) (int, int) {
+func beforeCutCharacter(s string, offset int, units int, counts counting) (int, int) {
 	for back := 1; back <= min(utf8.UTFMax-1, offset); back++ {
 		b := s[offset-back]
 		if b < utf8.RuneSelf {
@@ -163,7 +198,7 @@ func beforeCutCharacter(s string, offset int, units int) (int, int) {
 		}
 		if back < sequenceLength(b) {
 			offset -= back
-			units -= startedUnits(b)
+			units -= startedUnits(b, counts)
 		}
 		break
 	}
@@ -181,9 +216,10 @@ func sequenceLength(start byte) int {
 	}
 }
 
-// startedUnits is the code units counted for a byte that starts a character.
-func startedUnits(start byte) int {
-	if start >= 0xF0 {
+// startedUnits is what a byte that starts a character counts: one code point,
+// or one code unit, or two for a four-byte character.
+func startedUnits(start byte, counts counting) int {
+	if counts == countingUnits && start >= 0xF0 {
 		return 2
 	}
 	return 1

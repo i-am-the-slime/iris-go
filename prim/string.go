@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+	"unsafe"
 )
 
 // CompareString orders strings as JavaScript does, by UTF-16 code units, and
@@ -18,6 +19,9 @@ import (
 func CompareString(x string, y string) int {
 	shorter := min(len(x), len(y))
 	at := 0
+	for at+8 <= shorter && eightBytes(x, at) == eightBytes(y, at) {
+		at += 8
+	}
 	for at < shorter && x[at] == y[at] {
 		at++
 	}
@@ -200,6 +204,9 @@ func joinHasSeam(separator string, xs []string) bool {
 // StringSplit implements Data.String.Common.split. An empty separator splits
 // into UTF-16 code units, as JavaScript's String.prototype.split does.
 func StringSplit(separator string, s string) []string {
+	if len(separator) == 1 && separator[0] < utf8.RuneSelf {
+		return splitAtByte(s, separator[0])
+	}
 	if separator != "" && utf8.ValidString(separator) {
 		return strings.Split(s, separator)
 	}
@@ -227,6 +234,23 @@ func StringSplit(separator string, s string) []string {
 	return append(out, FromCodeUnits(units[last:]))
 }
 
+// splitAtByte is strings.Split at a one-byte separator, looking at each byte
+// in place of a search per part, which costs more than parts as short as
+// the fields of a line.
+func splitAtByte(s string, separator byte) []string {
+	parts := make([]string, strings.Count(s, string(separator))+1)
+	part, start := 0, 0
+	for offset := 0; offset < len(s); offset++ {
+		if s[offset] == separator {
+			parts[part] = s[start:offset]
+			part++
+			start = offset + 1
+		}
+	}
+	parts[part] = s[start:]
+	return parts
+}
+
 // StringReplace implements Data.String.Common.replace: the first occurrence
 // only, replaced by the replacement text with its `$` patterns expanded, as
 // String.prototype.replace does for a string pattern.
@@ -234,7 +258,7 @@ func StringReplace(pattern string, replacement string, s string) string {
 	if !utf8.ValidString(pattern) || strings.IndexByte(replacement, '$') >= 0 {
 		return replaceInCodeUnits(pattern, replacement, s, false)
 	}
-	at := strings.Index(s, pattern)
+	at := searchText(s, pattern)
 	if at < 0 {
 		return s
 	}
@@ -414,16 +438,29 @@ func CharArrayToString(chars []rune) string {
 	out := make([]byte, len(chars))
 	for i, c := range chars {
 		if uint32(c) >= utf8.RuneSelf {
-			return string(appendChars(out[:i], chars[i:]))
+			out = appendChars(out[:i], chars[i:])
+			break
 		}
 		out[i] = byte(c)
 	}
-	return string(out)
+	return unsafe.String(unsafe.SliceData(out), len(out))
 }
 
+// appendChars appends code units, each but a surrogate as its own character,
+// to out, first making room for three bytes a unit, as much as any takes.
 func appendChars(out []byte, chars []rune) []byte {
+	if cap(out) < len(out)+3*len(chars) {
+		out = append(make([]byte, 0, len(out)+3*len(chars)), out...)
+	}
 	for _, c := range chars {
-		out = AppendRune(out, rune(uint16(c)))
+		switch unit := uint16(c); {
+		case unit < utf8.RuneSelf:
+			out = append(out, byte(unit))
+		case unit < 0x800:
+			out = append(out, 0xC0|byte(unit>>6), 0x80|byte(unit)&0x3F)
+		default:
+			out = AppendRune(out, rune(unit))
+		}
 	}
 	return out
 }
@@ -437,16 +474,41 @@ func StringToCharArray(s string) []rune {
 	chars := make([]rune, len(s))
 	for i := 0; i < len(s); i++ {
 		if s[i] >= utf8.RuneSelf {
-			units := codeUnits(s[i:])
-			for j, unit := range units {
-				chars[i+j] = rune(unit)
-			}
-			length := i + len(units)
+			length := i + decodeCodeUnits(chars[i:], s[i:])
 			return chars[:length:length]
 		}
 		chars[i] = rune(s[i])
 	}
 	return chars
+}
+
+// decodeCodeUnits writes the code units of s to units, each invalid byte as
+// one U+FFFD, and returns how many it wrote, never more than len(s).
+func decodeCodeUnits(units []rune, s string) int {
+	written := 0
+	for offset := 0; offset < len(s); {
+		first := s[offset]
+		switch {
+		case first < utf8.RuneSelf:
+			units[written] = rune(first)
+			offset++
+		case first >= 0xC2 && first < 0xE0 && offset+1 < len(s) && s[offset+1]&0xC0 == 0x80:
+			units[written] = rune(first&0x1F)<<6 | rune(s[offset+1]&0x3F)
+			offset += 2
+		default:
+			r, size := DecodeRune(s[offset:])
+			offset += size
+			if r >= 0x10000 {
+				high, low := utf16.EncodeRune(r)
+				units[written], units[written+1] = high, low
+				written += 2
+				continue
+			}
+			units[written] = r
+		}
+		written++
+	}
+	return written
 }
 
 // CodeUnitCharAt implements Data.String.CodeUnits._charAt.
@@ -465,8 +527,14 @@ func CodeUnitToChar(s string) (rune, bool) {
 
 // CodeUnitCountPrefix implements Data.String.CodeUnits.countPrefix.
 func CodeUnitCountPrefix(p func(rune) bool, s string) int {
-	count := int(0)
-	for _, r := range Characters(s) {
+	count := 0
+	for count < len(s) && s[count] < utf8.RuneSelf {
+		if !p(rune(s[count])) {
+			return count
+		}
+		count++
+	}
+	for _, r := range Characters(s[count:]) {
 		if codeUnitCount(r) == 1 {
 			if !p(r) {
 				return count

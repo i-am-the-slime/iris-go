@@ -85,8 +85,8 @@ func CountCodePoints(s string) int {
 	if len(s) <= 16 && shortASCII(s) {
 		return len(s)
 	}
-	count := 0
-	for offset := 0; offset < len(s); count++ {
+	offset, count := wholeCodePointPrefix(s, len(s))
+	for ; offset < len(s); count++ {
 		first := s[offset]
 		switch {
 		case first < utf8.RuneSelf:
@@ -103,6 +103,95 @@ func CountCodePoints(s string) int {
 		}
 	}
 	return count
+}
+
+// CodePointBoundary is the byte offset just after the first n code points of
+// s, each as DecodeRune reads it, or len(s) where s holds fewer, and whether
+// the bytes before it are valid UTF-8.
+func CodePointBoundary(s string, n int) (offset int, valid bool) {
+	offset, points := wholeCodePointPrefix(s, n)
+	valid = true
+	for offset < len(s) && points < n {
+		if s[offset] < utf8.RuneSelf {
+			offset++
+			points++
+			for points+8 <= n && offset+8 <= len(s) && allAscii(eightBytes(s, offset)) {
+				offset += 8
+				points += 8
+			}
+			continue
+		}
+		r, size := DecodeRune(s[offset:])
+		if r == utf8.RuneError && size == 1 {
+			valid = false
+		}
+		offset += size
+		points++
+	}
+	return offset, valid
+}
+
+// SumCodePoints is initial plus every code point of s, each as DecodeRune
+// reads it: what folding (+) over Data.String.CodePoints.toCodePointArray
+// adds up, without building the array. Runs of ASCII add eight bytes at a time.
+func SumCodePoints(s string, initial int) int {
+	total := initial
+	for offset := 0; offset < len(s); {
+		first := s[offset]
+		switch {
+		case first < utf8.RuneSelf:
+			total += int(first)
+			offset++
+			for offset+8 <= len(s) {
+				word := eightBytes(s, offset)
+				if !allAscii(word) {
+					break
+				}
+				total += asciiByteSum(word)
+				offset += 8
+			}
+		case first >= 0xC2 && first < 0xE0 && offset+1 < len(s) && s[offset+1]&0xC0 == 0x80:
+			total += int(first&0x1F)<<6 | int(s[offset+1]&0x3F)
+			offset += 2
+		case first >= 0xE0 && first < 0xF0 && offset+2 < len(s) && continuesValidly(first, s[offset+1]) && s[offset+2]&0xC0 == 0x80:
+			total += int(first&0x0F)<<12 | int(s[offset+1]&0x3F)<<6 | int(s[offset+2]&0x3F)
+			offset += 3
+		case first >= 0xF0 && first < 0xF5 && offset+3 < len(s) && continuesValidly(first, s[offset+1]) && s[offset+2]&0xC0 == 0x80 && s[offset+3]&0xC0 == 0x80:
+			total += int(first&0x07)<<18 | int(s[offset+1]&0x3F)<<12 | int(s[offset+2]&0x3F)<<6 | int(s[offset+3]&0x3F)
+			offset += 4
+		default:
+			r, size := DecodeRune(s[offset:])
+			total += int(r)
+			offset += size
+		}
+	}
+	return total
+}
+
+// continuesValidly tells whether second may follow first, the start of a
+// three- or four-byte character, in valid UTF-8: not overlong, no surrogate,
+// nothing past U+10FFFF.
+func continuesValidly(first byte, second byte) bool {
+	lowest, highest := byte(0x80), byte(0xBF)
+	switch first {
+	case 0xE0:
+		lowest = 0xA0
+	case 0xED:
+		highest = 0x9F
+	case 0xF0:
+		lowest = 0x90
+	case 0xF4:
+		highest = 0x8F
+	}
+	return lowest <= second && second <= highest
+}
+
+// asciiByteSum adds up the eight ASCII bytes of a word: pairs of bytes first,
+// into 16-bit lanes that cannot overflow, then the lanes in one multiply.
+func asciiByteSum(word uint64) int {
+	const evenBytes = 0x00FF00FF00FF00FF
+	pairs := word&evenBytes + word>>8&evenBytes
+	return int(pairs * 0x0001000100010001 >> 48)
 }
 
 // HasSurrogates tells whether s may hold a lone surrogate: false means it
@@ -211,6 +300,15 @@ func anySeam(parts []string) bool {
 // AppendString appends s to WTF-8 bytes, as the string append that the
 // bytes accumulate.
 func AppendString(b []byte, s string) []byte {
+	if len(s) > 0 && s[0] == surrogateByte {
+		return appendAtSeam(b, s)
+	}
+	return append(b, s...)
+}
+
+// appendAtSeam is AppendString for a string that may start with a trailing
+// surrogate, which completes a leading one that b ends in.
+func appendAtSeam(b []byte, s string) []byte {
 	if endsInLeadingSurrogate(b) && startsWithTrailingSurrogate(s) {
 		low, _ := DecodeRune(s)
 		return append(AppendRune(b, low), s[3:]...)
@@ -328,4 +426,10 @@ func ToUTF8(s string) string {
 		offset += size
 	}
 	return string(out)
+}
+
+// BufferString is the text a loop built in b, which nothing writes to after
+// the loop: the string shares b's bytes instead of copying them.
+func BufferString(b []byte) string {
+	return unsafe.String(unsafe.SliceData(b), len(b))
 }

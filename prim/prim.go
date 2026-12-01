@@ -10,6 +10,7 @@ import (
 	"math/bits"
 	"strconv"
 	"strings"
+	"unsafe"
 )
 
 func OrdInt[A any](lt A, eq A, gt A, x int, y int) A {
@@ -201,6 +202,21 @@ func ShowInt(n int) string {
 	return strconv.Itoa(n)
 }
 
+// decimalLength is the number of decimal digits of a non-negative int.
+func decimalLength(n int) int {
+	length := 1
+	for ; n >= 10; n /= 10 {
+		length++
+	}
+	return length
+}
+
+// ShowIntLength is the length of ShowInt(n) without building the string.
+func ShowIntLength(n int) int {
+	var buffer [20]byte
+	return len(strconv.AppendInt(buffer[:0], int64(n), 10))
+}
+
 // ShowString mirrors Data.Show.showStringImpl: the string wrapped in double
 // quotes with the standard escape sequences. strconv.Quote matches the JS
 // JSON-style escaping closely enough for diagnostic output.
@@ -215,7 +231,8 @@ func ShowArray[T any](show func(T) string, xs []T) string {
 }
 
 func ShowString(s string) string {
-	return string(AppendShowString(make([]byte, 0, len(s)+2), s))
+	shown := AppendShowString(make([]byte, 0, len(s)+len(s)/4+2), s)
+	return unsafe.String(unsafe.SliceData(shown), len(shown))
 }
 
 // AppendShowString appends ShowString(s) to b.
@@ -229,9 +246,9 @@ func AppendShowString(b []byte, s string) []byte {
 		}
 		b = append(b, s[start:i]...)
 		start = i + 1
-		escape := escapeShown(c, '"')
-		b = append(b, escape...)
-		if isNumericEscape(escape) && i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '9' {
+		var numeric bool
+		b, numeric = appendEscaped(b, c, '"')
+		if numeric && i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '9' {
 			b = append(b, "\\&"...)
 		}
 	}
@@ -239,26 +256,29 @@ func AppendShowString(b []byte, s string) []byte {
 	return append(b, '"')
 }
 
-// showEscapes holds Data.Show's named escapes; every other control character
-// is shown as a decimal escape.
-var showEscapes = map[byte]string{
-	0x07: "\\a", '\b': "\\b", '\f': "\\f", '\n': "\\n", '\r': "\\r", '\t': "\\t", '\v': "\\v",
-}
-
-func escapeShown(c byte, quote byte) string {
-	if c == quote || c == '\\' {
-		return "\\" + string(rune(c))
+// appendEscaped appends the escape Data.Show writes for c, a quote, a backslash
+// or a control character: a named escape, or else a decimal one, which it
+// reports, since a digit after it needs `\&` not to read as part of it.
+func appendEscaped(b []byte, c byte, quote byte) (escaped []byte, numeric bool) {
+	switch c {
+	case quote, '\\':
+		return append(b, '\\', c), false
+	case 0x07:
+		return append(b, '\\', 'a'), false
+	case '\b':
+		return append(b, '\\', 'b'), false
+	case '\f':
+		return append(b, '\\', 'f'), false
+	case '\n':
+		return append(b, '\\', 'n'), false
+	case '\r':
+		return append(b, '\\', 'r'), false
+	case '\t':
+		return append(b, '\\', 't'), false
+	case '\v':
+		return append(b, '\\', 'v'), false
 	}
-	if escape, named := showEscapes[c]; named {
-		return escape
-	}
-	return "\\" + strconv.Itoa(int(c))
-}
-
-// isNumericEscape reports a decimal escape, which needs `\&` before a digit
-// so the digit does not read as part of the escape.
-func isNumericEscape(escape string) bool {
-	return len(escape) > 1 && escape[1] >= '0' && escape[1] <= '9'
+	return strconv.AppendInt(append(b, '\\'), int64(c), 10), true
 }
 
 // ShowChar mirrors Data.Show.showCharImpl: a single rune (Char is a one-rune
@@ -271,7 +291,7 @@ func ShowChar(c rune) string {
 func AppendShowChar(b []byte, c rune) []byte {
 	b = append(b, '\'')
 	if c < 0x20 || c == 0x7F || c == '\'' || c == '\\' {
-		b = append(b, escapeShown(byte(c), '\'')...)
+		b, _ = appendEscaped(b, byte(c), '\'')
 	} else {
 		b = AppendRune(b, c)
 	}
@@ -419,6 +439,26 @@ func StringContains(pattern string, value string) bool {
 func ShowNumber(n float64) string {
 	var buffer [numberBufferSize + 2]byte
 	return string(AppendShowNumber(buffer[:0], n))
+}
+
+// ShowNumberLength is the length of ShowNumber(n), which is ASCII, without
+// building the string.
+func ShowNumberLength(n float64) int {
+	magnitude := math.Abs(n)
+	if magnitude < shortFractionBound && isShortFraction(magnitude) {
+		sign := 0
+		if n < 0 {
+			sign = 1
+		}
+		whole := math.Trunc(magnitude)
+		if whole == magnitude {
+			return sign + decimalLength(int(whole)) + len(".0")
+		}
+		_, places := shortFraction(magnitude - whole)
+		return sign + decimalLength(int(whole)) + len(".") + places
+	}
+	var buffer [numberBufferSize + 2]byte
+	return len(AppendShowNumber(buffer[:0], n))
 }
 
 // AppendShowNumber appends ShowNumber(n) to b.
