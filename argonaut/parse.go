@@ -12,6 +12,9 @@ import (
 // UTF-16 code units up to the first character that cannot continue a JSON
 // text.
 func JsonParser[A any](fail func(string) A, succ func(Json) A, text string) A {
+	if value, ok := parseFast(text); ok {
+		return succ(value)
+	}
 	value, offset, ok := parse(text)
 	if !ok {
 		return fail("Invalid JSON at offset " + strconv.Itoa(int(offset)))
@@ -58,7 +61,7 @@ func (p *parser) value() Json {
 	case '[':
 		return p.array()
 	case '"':
-		return jsonString(p.string())
+		return FromString(p.string())
 	case 't':
 		p.keyword("true")
 		return jsonBoolean(true)
@@ -69,15 +72,15 @@ func (p *parser) value() Json {
 		p.keyword("null")
 		return nil
 	}
-	return jsonNumber(p.number())
+	return FromNumber(p.number())
 }
 
 func (p *parser) array() Json {
 	p.position++
-	values := jsonArray{}
+	values := []Json{}
 	if p.skipWhitespace(); p.peek() == ']' {
 		p.position++
-		return values
+		return FromArray(values)
 	}
 	for {
 		values = append(values, p.value())
@@ -87,7 +90,7 @@ func (p *parser) array() Json {
 			p.position++
 		case ']':
 			p.position++
-			return values
+			return FromArray(values)
 		default:
 			p.fail()
 		}

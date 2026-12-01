@@ -37,11 +37,11 @@ func (w writer) value(value Json, current string) {
 	case jsonBoolean:
 		w.out.WriteString(strconv.FormatBool(bool(value)))
 	case jsonNumber:
-		w.number(float64(value))
+		w.number(value.value)
 	case jsonString:
-		writeString(w.out, string(value))
+		writeString(w.out, value.value)
 	case jsonArray:
-		w.array(value, current)
+		w.array(value.values, current)
 	case jsonObject:
 		w.object(value.table, current)
 	}
@@ -57,7 +57,7 @@ func (w writer) number(value float64) {
 	w.out.WriteString(prim.NumberToString(value))
 }
 
-func (w writer) array(values jsonArray, current string) {
+func (w writer) array(values []Json, current string) {
 	if len(values) == 0 {
 		w.out.WriteString("[]")
 		return

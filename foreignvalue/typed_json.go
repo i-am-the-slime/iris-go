@@ -18,6 +18,9 @@ import (
 // A Decoder reads one JSON text front to back.
 type Decoder struct {
 	parser jsonParser
+	// Chunks is where a reader that builds values of its own, such as
+	// argonaut's Json, keeps the memory it hands them out of, for the whole text.
+	Chunks any
 }
 
 // decodeFailure ends a decode whose text is JSON but not of the type.
@@ -48,8 +51,18 @@ func (d *Decoder) Fail() {
 	panic(decodeFailure{})
 }
 
-// peek is the next byte after whitespace, or zero at the end.
+// peek is the next byte after whitespace, or zero at the end. Most values
+// follow their comma or colon directly, which it sees without a call.
 func (d *Decoder) peek() byte {
+	p := &d.parser
+	if p.position < len(p.input) && p.input[p.position] > ' ' {
+		return p.input[p.position]
+	}
+	return d.peekAfterWhitespace()
+}
+
+//go:noinline
+func (d *Decoder) peekAfterWhitespace() byte {
 	d.parser.skipWhitespace()
 	return d.parser.peek()
 }
@@ -76,13 +89,36 @@ func (d *Decoder) open(opening, closing byte) bool {
 	return true
 }
 
-// Key reads a member's key and the colon after it.
+// Key reads a member's key and the colon after it. A key is short and
+// plain, so it is scanned byte by byte here, and a colon right after it is
+// taken without a call.
 func (d *Decoder) Key() string {
 	p := &d.parser
 	if d.peek() != '"' {
 		p.fail()
 	}
-	key := p.string()
+	input := p.input
+	for end := p.position + 1; end < len(input); end++ {
+		c := input[end]
+		if c == '"' {
+			key := input[p.position+1 : end]
+			if end+1 < len(input) && input[end+1] == ':' {
+				p.position = end + 2
+				return key
+			}
+			p.position = end + 1
+			return d.colonAfter(key)
+		}
+		if c == '\\' || c < 0x20 {
+			break
+		}
+	}
+	return d.colonAfter(p.string())
+}
+
+// colonAfter reads the colon after a key, past whitespace.
+func (d *Decoder) colonAfter(key string) string {
+	p := &d.parser
 	if d.peek() != ':' {
 		p.fail()
 	}
@@ -140,8 +176,12 @@ func (d *Decoder) Number() float64 {
 	return d.parser.numberValue()
 }
 
-// Int is Foreign.readInt: a Number that Data.Int.fromNumber accepts.
+// Int is Foreign.readInt: a Number that Data.Int.fromNumber accepts. A plain
+// integer literal of up to fifteen digits is read as one without a float.
 func (d *Decoder) Int() int {
+	if value, ok := d.plainInt(); ok {
+		return value
+	}
 	number := d.Number()
 	if number != math.Trunc(number) || number < math.MinInt || number >= -math.MinInt {
 		d.Fail()
@@ -165,7 +205,7 @@ func (d *Decoder) Boolean() bool {
 
 // Skip reads a value nothing asks for, which must still be JSON.
 func (d *Decoder) Skip() {
-	d.parser.value()
+	d.parser.skip()
 }
 
 // An Encoder writes one JSON text as JSON.stringify does.
@@ -235,4 +275,45 @@ func appendInt(out []byte, i int) []byte {
 		return append(out, byte('0'+i))
 	}
 	return strconv.AppendInt(out, int64(i), 10)
+}
+
+// Peek is the first byte of the next value, after whitespace, or zero at the
+// end: a reader of a value of any type chooses its reading by it.
+func (d *Decoder) Peek() byte {
+	return d.peek()
+}
+
+// plainInt reads an integer literal without fraction or exponent and with
+// at most fifteen digits, which a float64 holds exactly, or reports that the
+// next value is not one and reads nothing.
+func (d *Decoder) plainInt() (int, bool) {
+	c := d.peek()
+	p := &d.parser
+	input, at := p.input, p.position
+	negative := c == '-'
+	if negative {
+		at++
+	}
+	start, value := at, 0
+	for ; at < len(input) && at-start < 16; at++ {
+		digit := input[at] - '0'
+		if digit > 9 {
+			break
+		}
+		value = value*10 + int(digit)
+	}
+	digits := at - start
+	if digits == 0 || digits > 15 || (digits > 1 && input[start] == '0') {
+		return 0, false
+	}
+	if at < len(input) {
+		if next := input[at]; next == '.' || next == 'e' || next == 'E' || next-'0' <= 9 {
+			return 0, false
+		}
+	}
+	p.position = at
+	if negative {
+		return -value, true
+	}
+	return value, true
 }

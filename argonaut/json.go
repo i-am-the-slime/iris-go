@@ -33,18 +33,27 @@ type Object = *struct {
 
 type jsonBoolean bool
 
-type jsonNumber float64
+// A number, a string and an array are each behind a pointer, which an
+// interface holds without a box of its own: a parse writes them into chunks
+// (`arena`), not into one allocation each.
+type jsonNumber = *numberCell
 
-type jsonString string
+type jsonString = *stringCell
 
-type jsonArray []Json
+type jsonArray = *arrayCell
+
+type numberCell struct{ value float64 }
+
+type stringCell struct{ value string }
+
+type arrayCell struct{ values []Json }
 
 type jsonObject struct{ table Object }
 
 func (jsonBoolean) json() {}
-func (jsonNumber) json()  {}
-func (jsonString) json()  {}
-func (jsonArray) json()   {}
+func (*numberCell) json() {}
+func (*stringCell) json() {}
+func (*arrayCell) json()  {}
 func (jsonObject) json()  {}
 
 // JsonNull implements Data.Argonaut.Core.jsonNull.
@@ -54,14 +63,14 @@ var JsonNull Json
 func FromBoolean(value bool) Json { return jsonBoolean(value) }
 
 // FromNumber implements Data.Argonaut.Core.fromNumber.
-func FromNumber(value float64) Json { return jsonNumber(value) }
+func FromNumber(value float64) Json { return &numberCell{value} }
 
 // FromString implements Data.Argonaut.Core.fromString.
-func FromString(value string) Json { return jsonString(value) }
+func FromString(value string) Json { return &stringCell{value} }
 
 // FromArray implements Data.Argonaut.Core.fromArray. JavaScript shares the
 // array, and so does this.
-func FromArray(value []Json) Json { return jsonArray(value) }
+func FromArray(value []Json) Json { return &arrayCell{value} }
 
 // FromObject implements Data.Argonaut.Core.fromObject.
 func FromObject(value Object) Json { return jsonObject{value} }
@@ -80,11 +89,11 @@ func CaseJson[Z any](
 	case jsonBoolean:
 		return isBoolean(bool(value))
 	case jsonNumber:
-		return isNumber(float64(value))
+		return isNumber(value.value)
 	case jsonString:
-		return isString(string(value))
+		return isString(value.value)
 	case jsonArray:
-		return isArray(value)
+		return isArray(value.values)
 	case jsonObject:
 		return isObject(value.table)
 	}
@@ -138,11 +147,11 @@ func compare(a, b Json) int {
 		}
 		return 1
 	case jsonNumber:
-		return ordered(a == b.(jsonNumber), a < b.(jsonNumber))
+		return ordered(a.value == b.(jsonNumber).value, a.value < b.(jsonNumber).value)
 	case jsonString:
-		return prim.CompareString(string(a), string(b.(jsonString)))
+		return prim.CompareString(a.value, b.(jsonString).value)
 	case jsonArray:
-		return compareArrays(a, b.(jsonArray))
+		return compareArrays(a.values, b.(jsonArray).values)
 	case jsonObject:
 		return compareObjects(a.table, b.(jsonObject).table)
 	}
@@ -161,7 +170,7 @@ func ordered(equal, less bool) int {
 	return 1
 }
 
-func compareArrays(a, b jsonArray) int {
+func compareArrays(a, b []Json) int {
 	for index := range min(len(a), len(b)) {
 		if order := compare(a[index], b[index]); order != 0 {
 			return order

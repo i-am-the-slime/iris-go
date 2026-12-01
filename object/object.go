@@ -688,3 +688,27 @@ func (t *table[A]) eachInPropertyOrder(yield func(string, A) bool) {
 		}
 	}
 }
+
+// Adopt makes m the table of keys and vals, which hold no key twice and which
+// m takes over: a parser that builds its tables in chunks of its own fills
+// them without copying the entries again.
+func Adopt[A any](m *struct {
+	Index map[string]int
+	Ints  int
+	Keys  []string
+	Vals  []A
+}, keys []string, vals []A) {
+	t := of(m)
+	t.Keys, t.Vals, t.Ints, t.Index = keys, vals, 0, nil
+	for _, k := range keys {
+		if isArrayIndex(k) {
+			t.Ints += oneArrayIndex
+		}
+	}
+	if len(keys) > scanLimit {
+		t.Index = make(map[string]int, len(keys))
+		for i, k := range keys {
+			t.Index[k] = i
+		}
+	}
+}

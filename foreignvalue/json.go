@@ -385,3 +385,98 @@ func (p *jsonParser) peek() byte {
 	}
 	return 0
 }
+
+// skip reads one value as value does, without building it: a Decoder's
+// reader of a member nothing asks for only needs to know the text is JSON.
+func (p *jsonParser) skip() {
+	p.skipWhitespace()
+	if p.position >= len(p.input) {
+		p.fail()
+	}
+	switch p.input[p.position] {
+	case '{':
+		p.position++
+		if p.skipWhitespace(); p.peek() == '}' {
+			p.position++
+			return
+		}
+		for {
+			p.skipWhitespace()
+			if p.peek() != '"' {
+				p.fail()
+			}
+			p.skipString()
+			p.skipWhitespace()
+			if p.peek() != ':' {
+				p.fail()
+			}
+			p.position++
+			p.skip()
+			p.skipWhitespace()
+			switch p.peek() {
+			case ',':
+				p.position++
+			case '}':
+				p.position++
+				return
+			default:
+				p.fail()
+			}
+		}
+	case '[':
+		p.position++
+		if p.skipWhitespace(); p.peek() == ']' {
+			p.position++
+			return
+		}
+		for {
+			p.skip()
+			p.skipWhitespace()
+			switch p.peek() {
+			case ',':
+				p.position++
+			case ']':
+				p.position++
+				return
+			default:
+				p.fail()
+			}
+		}
+	case '"':
+		p.skipString()
+	case 't':
+		p.keyword("true")
+	case 'f':
+		p.keyword("false")
+	case 'n':
+		p.keyword("null")
+	default:
+		p.numberValue()
+	}
+}
+
+// skipString reads a string literal as string does, without its contents.
+func (p *jsonParser) skipString() {
+	p.position++
+	for {
+		end := stringSpecial(p.input, p.position)
+		if end >= len(p.input) || p.input[end] < 0x20 {
+			p.position = end
+			p.fail()
+		}
+		p.position = end + 1
+		if p.input[end] == '"' {
+			return
+		}
+		escape := p.peek()
+		if escape == 'u' {
+			p.position++
+			p.unicodeEscape()
+			continue
+		}
+		if shortEscapes[escape] == 0 {
+			p.fail()
+		}
+		p.position++
+	}
+}
