@@ -1,7 +1,6 @@
 package prim
 
 import (
-	"encoding/binary"
 	"unicode"
 	"unicode/utf8"
 	"unsafe"
@@ -77,7 +76,7 @@ func asciiCaseMapped(s string, first byte, last byte) string {
 	offset := start
 	for ; offset+8 <= len(s); offset += 8 {
 		word := eightBytes(s, offset)
-		binary.LittleEndian.PutUint64(out[offset:], word^letters(word)>>2)
+		putEightBytes(out, offset, word^letters(word)>>2)
 	}
 	for ; offset < len(s); offset++ {
 		c := s[offset]

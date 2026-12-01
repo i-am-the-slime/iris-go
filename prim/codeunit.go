@@ -204,6 +204,14 @@ func eightBytes(s string, at int) uint64 {
 		uint64(s[4])<<32 | uint64(s[5])<<40 | uint64(s[6])<<48 | uint64(s[7])<<56
 }
 
+// putEightBytes writes word to b at at, low byte first, as eightBytes reads it;
+// the standard library's encoding/binary would link reflect into every program.
+func putEightBytes(b []byte, at int, word uint64) {
+	b = b[at : at+8]
+	b[0], b[1], b[2], b[3] = byte(word), byte(word>>8), byte(word>>16), byte(word>>24)
+	b[4], b[5], b[6], b[7] = byte(word>>32), byte(word>>40), byte(word>>48), byte(word>>56)
+}
+
 // codeUnitIndex finds pattern in s at or after code unit startAt, as
 // String.prototype.indexOf does once startAt is known to be in [0, length].
 // It searches the bytes: a non-empty pattern of valid UTF-8 can only match
