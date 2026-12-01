@@ -9,6 +9,8 @@ Parts of this module are derived from gopurs
   odd composites only, from each prime's square, in a stack buffer for small ranges.
 - array/sum_arm64.s: sumIntsAsm, adapted from sumInt32Asm in gopurs's runtime/simd_arm64.s,
   summing 64-bit instead of 32-bit lanes.
+- intset: the bit set of Int keys (words with a base) and its word-at-a-time
+  difference, after gopurs's ordIntFlat in runtime/runtime.go.
 
 gopurs license
 --------------
