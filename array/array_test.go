@@ -272,3 +272,31 @@ func TestSortedStepsReadsTheSortedElements(t *testing.T) {
 		}
 	}
 }
+
+func TestSortedStepsSeesOneElementOutOfOrderAnywhere(t *testing.T) {
+	for length := 2; length < 140; length++ {
+		for out := range length {
+			ascending := make([]int, length)
+			descending := make([]int, length)
+			for at := range length {
+				ascending[at] = at * 2
+				descending[at] = (length - at) * 2
+			}
+			ascending[out] = -1 + 3*length*(out%2)
+			descending[out] = 3*length - (3*length+1)*(out%2)
+			for _, input := range [][]int{ascending, descending} {
+				original := slices.Clone(input)
+				sorted, first, step := SortedSteps(input)
+				read := make([]int, len(sorted))
+				for at := range read {
+					read[at] = sorted[first+at*step]
+				}
+				want := slices.Clone(original)
+				slices.Sort(want)
+				if !slices.Equal(read, want) {
+					t.Fatalf("SortedSteps(%v) reads %v, want %v", original, read, want)
+				}
+			}
+		}
+	}
+}

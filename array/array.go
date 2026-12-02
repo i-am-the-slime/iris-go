@@ -612,35 +612,9 @@ func SortedSteps(xs []int) (sorted []int, first int, step int) {
 }
 
 func nonDecreasing(xs []int) bool {
-	at := 1
-	for ; at+8 <= len(xs); at += 8 {
-		w := xs[at-1 : at+8]
-		if w[1] < w[0] || w[2] < w[1] || w[3] < w[2] || w[4] < w[3] ||
-			w[5] < w[4] || w[6] < w[5] || w[7] < w[6] || w[8] < w[7] {
-			return false
-		}
-	}
-	for ; at < len(xs); at++ {
-		if xs[at] < xs[at-1] {
-			return false
-		}
-	}
-	return true
+	return !anyFall(xs)
 }
 
 func nonIncreasing(xs []int) bool {
-	at := 1
-	for ; at+8 <= len(xs); at += 8 {
-		w := xs[at-1 : at+8]
-		if w[0] < w[1] || w[1] < w[2] || w[2] < w[3] || w[3] < w[4] ||
-			w[4] < w[5] || w[5] < w[6] || w[6] < w[7] || w[7] < w[8] {
-			return false
-		}
-	}
-	for ; at < len(xs); at++ {
-		if xs[at-1] < xs[at] {
-			return false
-		}
-	}
-	return true
+	return !anyRise(xs)
 }
