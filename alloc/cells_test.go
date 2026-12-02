@@ -52,14 +52,14 @@ func TestWritingACellLeavesItsNeighboursAlone(t *testing.T) {
 func TestChunksDoubleUpToTheLimit(t *testing.T) {
 	var cells Cells[list]
 	var sizes []int
-	for range 1 + 2 + 4 + 8 + 16 + 32 + 64 + 128 + 128 {
+	for range 1 + 2 + 4 + 8 + 16 + 32 + 64 + 128 + 256 + 512 + 1024 + 1024 {
 		grows := cells.used == len(cells.chunk)
 		cells.New(list{})
 		if grows {
 			sizes = append(sizes, len(cells.chunk))
 		}
 	}
-	expected := []int{1, 2, 4, 8, 16, 32, 64, 128, 128}
+	expected := []int{1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 1024}
 	if !slices.Equal(sizes, expected) {
 		t.Fatalf("chunk sizes %v, want %v", sizes, expected)
 	}
