@@ -13,6 +13,8 @@ Parts of this module are derived from gopurs
   gopurs's runtime/simd_arm64.s, comparing neighbouring 64-bit instead of 32-bit lanes.
 - intset: the bit set of Int keys (words with a base) and its word-at-a-time
   difference, after gopurs's ordIntFlat in runtime/runtime.go.
+- intmap: the words with a base that tell which of its slots hold a key, after intset and so
+  gopurs's ordIntFlat.
 - oamap: the open-addressed table of entry positions with stored hashes and the order of the
   keys sorted once for walks, after gopurs's ordStrOAMap and ordTupleISOAMap in
   runtime/runtime.go.
