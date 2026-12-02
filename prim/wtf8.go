@@ -133,7 +133,9 @@ func CodePointBoundary(s string, n int) (offset int, valid bool) {
 
 // SumCodePoints is initial plus every code point of s, each as DecodeRune
 // reads it: what folding (+) over Data.String.CodePoints.toCodePointArray
-// adds up, without building the array. Runs of ASCII add eight bytes at a time.
+// adds up, without building the array. Text that starts with ASCII adds that
+// start up in vector registers where the build has them, and runs of ASCII add
+// eight bytes at a time.
 func SumCodePoints(s string, initial int) int {
 	if len(s) < 8 {
 		short, high := initial, byte(0)
@@ -145,7 +147,8 @@ func SumCodePoints(s string, initial int) int {
 			return short
 		}
 	}
-	return sumCodePointPrefix(len(s), s, initial)
+	sum, ascii := caseMappedASCIIPrefixSum(s, 0, 0, 0)
+	return sumCodePointPrefix(len(s), s[ascii:], initial+sum)
 }
 
 // sumCodePointPrefix adds up the first count code points of s, each as

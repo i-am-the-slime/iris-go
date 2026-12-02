@@ -207,3 +207,34 @@ func BenchmarkCodeUnitLengthUnicode(b *testing.B) {
 		CodeUnitLength(s)
 	}
 }
+
+func TestCodeUnitIndexOfCountsTheTextBeforeALongSearch(t *testing.T) {
+	texts := []string{}
+	for _, wide := range []string{"é", "😀", "日"} {
+		for _, at := range []int{0, 5, 63, 64, 65, 127, 128, 300, 2000} {
+			for _, needleAt := range []int{1, 64, 70, 130, 1000, 2500} {
+				text := strings.Repeat("a", 3000)
+				text = text[:needleAt] + "needle" + text[needleAt:]
+				texts = append(texts, text[:at]+wide+text[at:])
+			}
+		}
+	}
+	texts = append(texts,
+		strings.Repeat("a", 5000)+"needle",
+		strings.Repeat("dle needl", 300)+"needle",
+		strings.Repeat("😀dle", 100)+strings.Repeat("a", 500)+"needle",
+		strings.Repeat("a", 200)+"needl"+"é"+strings.Repeat("a", 200)+"needle",
+	)
+	for _, s := range texts {
+		for _, pattern := range []string{"needle", "dle", "éa", "😀d"} {
+			if got, want := maybeIndexOf(pattern, s), wholeIndexOf(pattern, 0, s); got != want {
+				t.Errorf("CodeUnitIndexOf(%q, %.30q…) = %v, want %v", pattern, s, got, want)
+			}
+			for _, startAt := range []int{1, 70} {
+				if got, want := maybeIndexOfStartingAt(pattern, startAt, s), wholeIndexOf(pattern, startAt, s); got != want {
+					t.Errorf("CodeUnitIndexOfStartingAt(%q, %d, %.30q…) = %v, want %v", pattern, startAt, s, got, want)
+				}
+			}
+		}
+	}
+}

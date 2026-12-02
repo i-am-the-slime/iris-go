@@ -167,3 +167,27 @@ func TestSplitAtLastIsTheSplitBeforeTheLastCodeUnits(t *testing.T) {
 		}
 	}
 }
+
+func TestSummedLongCodePointArraysAddWhatTheirTextHolds(t *testing.T) {
+	edges := []int{0, 0x7F, 0xD7FF, 0xE000, 0xFFFF, 0x10000, 0x10FFFF}
+	outsiders := []int{0xD800, 0xDBFF, 0xDC00, 0xDFFF, 0x110000, -1, -0xD800}
+	for _, length := range []int{4, 5, 7, 8, 33} {
+		valid := make([]int, length)
+		for at := range valid {
+			valid[at] = edges[at%len(edges)]
+		}
+		arrays := [][]int{valid}
+		for _, outsider := range outsiders {
+			for _, at := range []int{0, 1, 2, 3, length - 1} {
+				points := append([]int{}, valid...)
+				points[at] = outsider
+				arrays = append(arrays, points)
+			}
+		}
+		for _, points := range arrays {
+			if got, want := SumCodePointArray(points, 5), prim.SumCodePoints(CodePointsFromArray(nil, points), 5); got != want {
+				t.Errorf("SumCodePointArray(%x) = %d, want %d", points, got, want)
+			}
+		}
+	}
+}

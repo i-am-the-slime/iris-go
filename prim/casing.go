@@ -258,13 +258,14 @@ func SumUpperedCodePoints(s string, initial int) int {
 }
 
 // sumCaseMapped adds up the bytes of ASCII text, each letter from first to
-// last shifted by shift, eight at a time, and reports false at the first
-// byte beyond ASCII.
+// last shifted by shift, as many as it can in vector registers, then eight at
+// a time, and reports false at the first byte beyond ASCII.
 func sumCaseMapped(s string, first byte, last byte, shift int, initial int) (int, bool) {
 	const ones, highBits = 0x0101010101010101, 0x8080808080808080
 	atFirst := ones * uint64(0x80-first)
 	afterLast := ones * uint64(0x80-last-1)
-	total, offset := initial, 0
+	total, offset := caseMappedASCIIPrefixSum(s, first, last, shift)
+	total += initial
 	for ; offset+8 <= len(s); offset += 8 {
 		word := eightBytes(s, offset)
 		if !allAscii(word) {

@@ -182,11 +182,11 @@ func plainIndex(pattern string, s string) (index int, decided bool) {
 	if pattern == "" || !plainPattern(pattern) {
 		return 0, false
 	}
-	at := searchText(s, pattern)
+	at, ascii := searchTextAfterASCII(s, pattern)
 	if at < 0 {
 		return -1, true
 	}
-	return int(codeUnitLength(s[:at])), true
+	return ascii + codeUnitLength(s[ascii:at]), true
 }
 
 func plainPattern(pattern string) bool {
@@ -236,13 +236,13 @@ func codeUnitIndex(pattern string, startAt int, s string) (index int, found bool
 		offset += size
 		units++
 	}
-	at := searchText(s[offset:], pattern)
+	at, ascii := searchTextAfterASCII(s[offset:], pattern)
 	if at < 0 {
 		return 0, false, ValidString(s[offset:])
 	}
-	skipped, valid := codeUnitLengthUpTo(s[offset:offset+at], at)
+	skipped, valid := codeUnitLengthUpTo(s[offset+ascii:offset+at], at-ascii)
 	if !valid {
 		return 0, false, false
 	}
-	return units + skipped, true, true
+	return units + ascii + skipped, true, true
 }

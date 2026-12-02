@@ -1,6 +1,9 @@
 package prim
 
-import "strings"
+import (
+	"strings"
+	"unicode/utf8"
+)
 
 // searchText is strings.Index(s, pattern), quicker where the pattern starts
 // with a byte the text is full of. strings.Index skips to each occurrence of
@@ -11,33 +14,62 @@ import "strings"
 // meets, and checks the pattern around it. Where even that byte turns up
 // often, it hands the rest of the search back to strings.Index.
 func searchText(s string, pattern string) int {
-	if len(pattern) < 2 || len(s) < 64 {
-		return strings.Index(s, pattern)
+	at, _ := searchTextAfterASCII(s, pattern)
+	return at
+}
+
+// searchTextAfterASCII is searchText, and the length of a prefix of s before
+// the match that is ASCII, as far as the skips to the rarest byte read it
+// before the first byte beyond ASCII, after which they only search.
+func searchTextAfterASCII(s string, pattern string) (at int, ascii int) {
+	if len(pattern) < 2 || len(s) < 64 || len(pattern) > len(s) {
+		return strings.Index(s, pattern), 0
 	}
 	rare := rarestByteOffset(pattern)
 	from, misses := 0, 0
+	ascii = asciiPrefixLength(s[:rare])
 	for {
-		found := strings.IndexByte(s[from+rare:], pattern[rare])
+		found := 0
+		if skipped := from + rare; ascii == skipped {
+			var asciiRun int
+			found, asciiRun = indexByteAfterASCII(s[skipped:], pattern[rare])
+			ascii += asciiRun
+		} else {
+			found = strings.IndexByte(s[skipped:], pattern[rare])
+		}
 		if found < 0 {
-			return -1
+			return -1, 0
 		}
 		candidate := from + found
 		if candidate+len(pattern) > len(s) {
-			return -1
+			return -1, 0
 		}
 		if s[candidate:candidate+len(pattern)] == pattern {
-			return candidate
+			return candidate, min(ascii, candidate)
+		}
+		if ascii == candidate+rare && pattern[rare] < utf8.RuneSelf {
+			ascii++
 		}
 		from = candidate + 1
 		misses++
 		if misses > 8 && misses*16 > from {
 			rest := strings.Index(s[from:], pattern)
 			if rest < 0 {
-				return -1
+				return -1, 0
 			}
-			return from + rest
+			return from + rest, min(ascii, from+rest)
 		}
 	}
+}
+
+// asciiPrefixLength is the number of bytes s starts with that are ASCII.
+func asciiPrefixLength(s string) int {
+	for at := range len(s) {
+		if s[at] >= utf8.RuneSelf {
+			return at
+		}
+	}
+	return len(s)
 }
 
 // rarestByteOffset is the offset in pattern of its byte that is least common

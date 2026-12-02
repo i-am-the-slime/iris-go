@@ -262,7 +262,8 @@ func AppendShowString(b []byte, s string) []byte {
 // Eight bytes at a time with nothing to escape, a byte below 0x20 gains a
 // borrow when 0x20 is taken from it, and a quote, backslash or DEL is a zero
 // byte of the word XORed with it; a borrow marks only bytes from the first
-// such on, which are then looked at one by one.
+// such on. A word with one is looked up a byte at a time, and the bytes are
+// walked one by one only where one is a decimal escape.
 func SumShownCodePoints(s string, initial int) int {
 	const ones, highBits = 0x0101010101010101, 0x8080808080808080
 	zeroAt := func(word uint64) uint64 {
@@ -279,6 +280,10 @@ func SumShownCodePoints(s string, initial int) int {
 		}
 		if escaped == 0 {
 			total += asciiByteSum(word)
+			continue
+		}
+		if shown, plain := shownWord(word); plain {
+			total += shown
 			continue
 		}
 		for at := offset; at < offset+8; at++ {
@@ -304,6 +309,20 @@ func shownASCII(s string, offset int) int {
 		total += '\\' + '&'
 	}
 	return total
+}
+
+// shownWord adds up the code points ShowString writes for the eight ASCII
+// bytes of word, each looked up at once, unless one is a decimal escape, whose
+// sum depends on the byte after it.
+func shownWord(word uint64) (int, bool) {
+	first, second := shownSums[word&0x7F], shownSums[word>>8&0x7F]
+	third, fourth := shownSums[word>>16&0x7F], shownSums[word>>24&0x7F]
+	fifth, sixth := shownSums[word>>32&0x7F], shownSums[word>>40&0x7F]
+	seventh, eighth := shownSums[word>>48&0x7F], shownSums[word>>56&0x7F]
+	if (first|second|third|fourth|fifth|sixth|seventh|eighth)&decimalEscape != 0 {
+		return 0, false
+	}
+	return int(first+second+third+fourth) + int(fifth+sixth+seventh+eighth), true
 }
 
 // shownSums holds, for each ASCII byte, the sum of the code points ShowString

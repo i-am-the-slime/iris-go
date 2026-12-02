@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/bits"
 	"simd/archsimd"
+	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 	"unsafe"
@@ -379,4 +380,114 @@ func (tables *utf8Tables) errors(chunk archsimd.Uint8x16, previous archsimd.Uint
 		Or(before3.SubSaturated(tables.fourthByteStart)).
 		And(tables.highBit)
 	return continues.Xor(pairs)
+}
+
+// indexByteAfterASCII is strings.IndexByte(s, c), and the length of a prefix
+// of s that is ASCII, all of the bytes before the one found where those are:
+// a search through text that is all ASCII learns, in the same reads, that it
+// can count the bytes before the match as its code units. It walks s a block
+// at a time to the first that holds c or a byte beyond ASCII, both of which
+// set the high bit of a lane, and looks for the first of those in it a byte
+// at a time.
+func indexByteAfterASCII(s string, c byte) (index int, ascii int) {
+	if len(s) < blockSize {
+		return strings.IndexByte(s, c), 0
+	}
+	bytes := stringBytes(s)
+	wanted := archsimd.BroadcastUint8x16(c)
+	for ; ascii+blockSize <= len(s); ascii += blockSize {
+		if !asciiBlockWithout(bytes[ascii:ascii+blockSize], wanted) {
+			break
+		}
+	}
+	return indexByteAfterASCIIRun(s, c, ascii)
+}
+
+// asciiBlockWithout is asciiBlock where the block also holds no byte wanted.
+func asciiBlockWithout(block []byte, wanted archsimd.Uint8x16) bool {
+	block = block[:blockSize]
+	first := archsimd.LoadUint8x16(block[0:16])
+	second := archsimd.LoadUint8x16(block[16:32])
+	third := archsimd.LoadUint8x16(block[32:48])
+	fourth := archsimd.LoadUint8x16(block[48:64])
+	matches := maskBytes(first.Equal(wanted)).Or(maskBytes(second.Equal(wanted))).
+		Or(maskBytes(third.Equal(wanted)).Or(maskBytes(fourth.Equal(wanted))))
+	return first.Or(second).Or(third.Or(fourth)).Or(matches).ReduceMax() < utf8.RuneSelf
+}
+
+// indexByteAfterASCIIRun finishes indexByteAfterASCII from a prefix of s,
+// ascii bytes long, that holds neither c nor a byte beyond ASCII: eight bytes
+// at a time up to the first of those, which is near, and from there through
+// strings.IndexByte.
+func indexByteAfterASCIIRun(s string, c byte, ascii int) (int, int) {
+	for ; ascii+8 <= len(s); ascii += 8 {
+		if stops := asciiOtherThan(eightBytes(s, ascii), c); stops != 0 {
+			ascii += bits.TrailingZeros64(stops) / 8
+			break
+		}
+	}
+	for ascii < len(s) && s[ascii] < utf8.RuneSelf && s[ascii] != c {
+		ascii++
+	}
+	if ascii < len(s) && s[ascii] == c {
+		return ascii, ascii
+	}
+	index := strings.IndexByte(s[ascii:], c)
+	if index < 0 {
+		return -1, ascii
+	}
+	return ascii + index, ascii
+}
+
+// asciiOtherThan has the high bit set in the lowest byte of word that is c or
+// beyond ASCII, and maybe in bytes above it, and is 0 where there is none.
+func asciiOtherThan(word uint64, c byte) uint64 {
+	const ones, highBits = 0x0101010101010101, 0x8080808080808080
+	differences := word ^ ones*uint64(c)
+	return (differences-ones)&^differences&highBits | word&highBits
+}
+
+// caseMappedASCIIPrefixSum adds up the bytes of the longest prefix of s, in
+// whole runs of chunks, that is ASCII, each byte from first to last raised by
+// shift, and tells how long that prefix is. Two chunks of ASCII add up in
+// their byte lanes without a carry, which then widen into lanes twice as
+// wide; a run is summed up only once all of it is known to be ASCII.
+func caseMappedASCIIPrefixSum(s string, first byte, last byte, shift int) (sum int, length int) {
+	bytes := stringBytes(s)
+	from := archsimd.BroadcastUint8x16(first)
+	span := archsimd.BroadcastUint8x16(last - first)
+	for {
+		pairs := min((len(s)-length)/(2*chunkSize), maxSummedChunkPairs)
+		if pairs == 0 {
+			return sum, length
+		}
+		var seen, letters archsimd.Uint8x16
+		var lows, highs archsimd.Uint16x8
+		end := length + pairs*2*chunkSize
+		for at := length; at < end; at += 2 * chunkSize {
+			pair := bytes[at : at+2*chunkSize]
+			one := archsimd.LoadUint8x16(pair[:chunkSize])
+			other := archsimd.LoadUint8x16(pair[chunkSize:])
+			seen = seen.Or(one.Or(other))
+			letters = letters.Sub(maskBytes(one.Sub(from).LessEqual(span)).Add(maskBytes(other.Sub(from).LessEqual(span))))
+			both := one.Add(other)
+			lows = lows.Add(both.ExtendLo8ToUint16())
+			highs = highs.Add(both.InterleaveHi(archsimd.Uint8x16{}).ReshapeToUint16s())
+		}
+		if seen.ReduceMax() >= utf8.RuneSelf {
+			return sum, length
+		}
+		sum += sumUint16s(lows.Add(highs)) + shift*sumBytes(letters)
+		length = end
+	}
+}
+
+// A run of chunk pairs is short enough that text which turns out not to be
+// ASCII is not summed far past where it stops being so. Its lanes are far
+// from full: a byte lane of letters grows by up to two a pair, and the two
+// wide lanes of sums together by up to 2 × 254.
+const maxSummedChunkPairs = 16
+
+func sumUint16s(lanes archsimd.Uint16x8) int {
+	return int(lanes.ExtendLo4ToUint32().Add(lanes.HiToLo().ExtendLo4ToUint32()).ReduceSum())
 }
