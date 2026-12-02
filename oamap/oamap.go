@@ -415,14 +415,18 @@ func NewStrings[V any](size int) *Map[string, V] {
 	return m
 }
 
-// ArrangeStrings sorts positions by their String keys: by the keys' first 8 bytes a byte at a
-// time, which order them as their code units do while no byte reaches 0xEE, and each run of
-// keys equal in those by prim.CompareString.
+// ArrangeStrings sorts positions by their String keys: up to 32 by prim.CompareString, more by
+// the keys' first 8 bytes a byte at a time, which order them as their code units do while no
+// byte reaches 0xEE, and each run of keys equal in those by prim.CompareString.
 func ArrangeStrings(keys []string, order []int32) {
 	if len(order) < 2 {
 		return
 	}
 	byCodeUnits := func(left int32, right int32) int { return prim.CompareString(keys[left], keys[right]) }
+	if len(order) <= 32 {
+		slices.SortFunc(order, byCodeUnits)
+		return
+	}
 	prefixes := make([]uint64, len(keys))
 	for at, key := range keys {
 		var prefix uint64
