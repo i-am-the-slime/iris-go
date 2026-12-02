@@ -310,7 +310,7 @@ func anySeam(parts []string) bool {
 		if part == "" {
 			continue
 		}
-		if seam(previous, part) {
+		if part[0] == surrogateByte && seam(previous, part) {
 			return true
 		}
 		previous = part

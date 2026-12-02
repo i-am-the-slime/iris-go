@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+	"unsafe"
 )
 
 // CodeUnitsView indexes a string by UTF-16 code units in constant time. The
@@ -258,4 +259,32 @@ func (view *CodeUnitsView) split(n int) (before string, after string) {
 	}
 	head, tail := view.cut(clampCodeUnit(n, int(view.length)))
 	return view.text[:head.offset] + head.suffix, tail.prefix + view.text[tail.offset:]
+}
+
+// ASCIIText is text when each of its bytes is ASCII, so that its code units are its bytes, and
+// "" otherwise. Go inlines it, so that telling a short word or field apart costs no call. It reads
+// eight bytes at a time, each eight one load, which Go allows unaligned on every target.
+func ASCIIText(text string) string {
+	index := 0
+	for ; index+8 <= len(text); index += 8 {
+		if *(*uint64)(unsafe.Add(unsafe.Pointer(unsafe.StringData(text)), index))&0x8080808080808080 != 0 {
+			return ""
+		}
+	}
+	for ; index < len(text); index++ {
+		if text[index] >= utf8.RuneSelf {
+			return ""
+		}
+	}
+	return text
+}
+
+// UTF16WithASCII is UTF16(text) for ascii, ASCIIText(text), which tells ASCII text apart
+// without a call.
+func UTF16WithASCII(ascii string, text string) CodeUnitsView {
+	if len(ascii) == len(text) {
+		// The form left out is asciiForm, the zero one.
+		return CodeUnitsView{text: text, asciiLength: uint(len(text)), length: len(text)}
+	}
+	return UTF16(text)
 }

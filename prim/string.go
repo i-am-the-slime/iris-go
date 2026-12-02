@@ -182,6 +182,9 @@ func CharAt(i int, s string) rune {
 
 // StringJoinWith implements Data.String.Common.joinWith.
 func StringJoinWith(separator string, xs []string) string {
+	if separator == "" {
+		return concatenated(xs)
+	}
 	if !joinHasSeam(separator, xs) {
 		return strings.Join(xs, separator)
 	}
@@ -190,6 +193,39 @@ func StringJoinWith(separator string, xs []string) string {
 		if i > 0 {
 			out.WriteString(separator)
 		}
+		out.WriteString(x)
+	}
+	return out.String()
+}
+
+// concatenated is StringJoinWith("", xs): strings.Join, which adds up the lengths of the parts
+// first, where a look at the first byte of each tells that no part starts with a trailing
+// surrogate, which the part before might end in the other half of.
+func concatenated(xs []string) string {
+	switch len(xs) {
+	case 0:
+		return ""
+	case 1:
+		return xs[0]
+	}
+	length := 0
+	for _, x := range xs {
+		if len(x) > 0 && x[0] == surrogateByte {
+			return joinedAtSeams(xs)
+		}
+		length += len(x)
+	}
+	var out strings.Builder
+	out.Grow(length)
+	for _, x := range xs {
+		out.WriteString(x)
+	}
+	return out.String()
+}
+
+func joinedAtSeams(xs []string) string {
+	var out Builder
+	for _, x := range xs {
 		out.WriteString(x)
 	}
 	return out.String()

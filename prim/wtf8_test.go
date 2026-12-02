@@ -56,6 +56,12 @@ func TestAppendingTheHalvesOfAPairFormsThePair(t *testing.T) {
 	if got := StringJoinWith("", []string{take, drop}); got != pair {
 		t.Errorf("joinWith \"\" = %q", got)
 	}
+	if got := StringJoinWith("", []string{"a", take, "", drop, "b"}); got != "a"+pair+"b" {
+		t.Errorf("joinWith \"\" across an empty part = %q", got)
+	}
+	if got := StringJoinWith("", []string{"a", "", "bc"}); got != "abc" {
+		t.Errorf("joinWith \"\" of plain parts = %q", got)
+	}
 	if got := StringJoinWith(loneTrailing, []string{"x", take}); got != "x"+loneTrailing+loneLeading {
 		t.Errorf("joinWith trailing = %q", got)
 	}

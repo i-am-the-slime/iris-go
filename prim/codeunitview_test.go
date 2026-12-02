@@ -1,6 +1,7 @@
 package prim
 
 import (
+	"reflect"
 	"strings"
 	"unicode/utf8"
 	"testing"
@@ -101,6 +102,34 @@ func TestCodeUnitsViewASCIIIsTheTextOfBytesBelow0x80(t *testing.T) {
 		for i := 0; i < len(ascii); i++ {
 			if got, want := justChar(rune(ascii[i])), maybeViewCharAt(view, int(i)); got != want {
 				t.Errorf("ASCII(%q)[%d] = %v, CharAt gives %v", s, i, got, want)
+			}
+		}
+	}
+}
+
+func TestUTF16WithASCIIIsTheViewUTF16Makes(t *testing.T) {
+	for _, s := range viewSamples() {
+		ascii := ASCIIText(s)
+		view := UTF16(s)
+		if want := view.ASCII(); ascii != want {
+			t.Errorf("ASCIIText(%q) = %q, want %q", s, ascii, want)
+		}
+		if got, want := UTF16WithASCII(ascii, s), view; !reflect.DeepEqual(got, want) {
+			t.Errorf("UTF16WithASCII(%q) = %#v, want %#v", s, got, want)
+		}
+	}
+}
+
+func TestASCIITextFindsANonASCIIByteAtEveryPosition(t *testing.T) {
+	for length := 0; length <= 40; length++ {
+		plain := strings.Repeat("a", length)
+		if got := ASCIIText(plain); got != plain {
+			t.Errorf("ASCIIText(%q) = %q", plain, got)
+		}
+		for at := 0; at < length; at++ {
+			marked := plain[:at] + "\x80" + plain[at+1:]
+			if got := ASCIIText(marked); got != "" {
+				t.Errorf("ASCIIText(%q) = %q, want \"\"", marked, got)
 			}
 		}
 	}

@@ -154,3 +154,16 @@ func TestSummedCodePointArraysAddWhatTheirTextHolds(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitAtLastIsTheSplitBeforeTheLastCodeUnits(t *testing.T) {
+	samples := []string{"", "a", "12ms", "ms", "é1ms", "1msé", "\U0001F600ms", "ms\U0001F600", "\xed\xa0\x80ms", "ms\xed\xb0\x80"}
+	for _, s := range samples {
+		for count := -1; count <= len(s)+2; count++ {
+			after, before := SplitAtLast(count, s)
+			wantAfter, wantBefore := SplitAt(prim.CodeUnitLength(s)-count, s)
+			if after != wantAfter || before != wantBefore {
+				t.Errorf("SplitAtLast(%d, %q) = %q, %q, want %q, %q", count, s, after, before, wantAfter, wantBefore)
+			}
+		}
+	}
+}

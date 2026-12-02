@@ -182,3 +182,13 @@ func SplitAt(index int, s string) (string, string) {
 	split := prim.CodeUnitSplitAt(index, s)
 	return split.After, split.Before
 }
+
+// SplitAtLast is SplitAt(prim.CodeUnitLength(s)-count, s), the split before the last count code
+// units of s. Where the last count bytes of s are ASCII, they are those code units, and only they
+// are read.
+func SplitAtLast(count int, s string) (string, string) {
+	if cut := len(s) - count; count >= 0 && cut >= 0 && len(prim.ASCIIText(s[cut:])) == count {
+		return s[cut:], s[:cut]
+	}
+	return SplitAt(prim.CodeUnitLength(s)-count, s)
+}
