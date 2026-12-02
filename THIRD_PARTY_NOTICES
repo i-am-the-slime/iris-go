@@ -16,6 +16,13 @@ Parts of this module are derived from gopurs
 - oamap: the open-addressed table of entry positions with stored hashes and the order of the
   keys sorted once for walks, after gopurs's ordStrOAMap and ordTupleISOAMap in
   runtime/runtime.go.
+- alloc/cells.go: Cells hands out a chunk's cells by a count of those used, as the slab and index
+  of gopurs's SlabLoops (src/Gopurs/SlabLoops.purs) do.
+- The iris-go-backend compiler's fill of a counted push loop (emit/counted_appends.rs) follows
+  emitFastSTPush in gopurs's src/Gopurs/TailRecEffectStep.purs: room for every push made once,
+  then the elements written in a plain loop; and its lanes over a range (emit/lanes.rs) count up
+  and down in separate loops with constant offsets, as emitRangeLanes32 in
+  src/Gopurs/ArrayProducerFold.purs does.
 
 gopurs license
 --------------

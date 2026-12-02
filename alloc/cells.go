@@ -21,20 +21,20 @@ const chunkLimit = 128
 // Cells hands out pointers to zeroed-then-filled cells of T. Its zero value
 // is ready to use.
 type Cells[T any] struct {
-	free []T
-	size int
+	chunk []T
+	used  int
 }
 
 // New returns a pointer to a fresh cell holding value. It grows the chunk
 // inline rather than through a helper, since a call would put New over Go's
 // inlining budget and cost every cell a call.
 func (cells *Cells[T]) New(value T) *T {
-	if len(cells.free) == 0 {
-		cells.size = min(max(2*cells.size, 1), chunkLimit)
-		cells.free = make([]T, cells.size)
+	if cells.used == len(cells.chunk) {
+		cells.chunk = make([]T, min(max(2*len(cells.chunk), 1), chunkLimit))
+		cells.used = 0
 	}
-	cell := &cells.free[0]
+	cell := &cells.chunk[cells.used]
 	*cell = value
-	cells.free = cells.free[1:]
+	cells.used++
 	return cell
 }

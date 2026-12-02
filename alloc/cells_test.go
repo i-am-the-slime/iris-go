@@ -53,10 +53,10 @@ func TestChunksDoubleUpToTheLimit(t *testing.T) {
 	var cells Cells[list]
 	var sizes []int
 	for range 1 + 2 + 4 + 8 + 16 + 32 + 64 + 128 + 128 {
-		grows := len(cells.free) == 0
+		grows := cells.used == len(cells.chunk)
 		cells.New(list{})
 		if grows {
-			sizes = append(sizes, cells.size)
+			sizes = append(sizes, len(cells.chunk))
 		}
 	}
 	expected := []int{1, 2, 4, 8, 16, 32, 64, 128, 128}
