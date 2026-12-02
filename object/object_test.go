@@ -305,3 +305,105 @@ func TestLendingTheEmptySlotOfAnotherConstructorKeepsItEmpty(t *testing.T) {
 		t.Fatal("Lend(nil) is not nil")
 	}
 }
+
+func TestInPropertyOrderListsArrayIndicesAscendingBeforeOtherKeysInInsertionOrder(t *testing.T) {
+	m := build("b", "10", "a", "2", "c")
+	ordered := InPropertyOrder(m)
+	want := []string{"2", "10", "b", "a", "c"}
+	if !reflect.DeepEqual(ordered.Keys, want) {
+		t.Fatalf("InPropertyOrder Keys = %v, want %v", ordered.Keys, want)
+	}
+	for slot, k := range ordered.Keys {
+		if ordered.Vals[slot] != k+"!" {
+			t.Fatalf("InPropertyOrder Vals[%d] = %q", slot, ordered.Vals[slot])
+		}
+	}
+	plain := build("b", "a", "c")
+	if InPropertyOrder(plain) != plain {
+		t.Fatalf("InPropertyOrder copied an object without array-index keys")
+	}
+}
+
+func TestUnionOfIndexedObjectsKeepsLeftValuesAndRightOrder(t *testing.T) {
+	left, right := map[string]int{}, map[string]int{}
+	leftKeys, rightKeys := []string{}, []string{}
+	for i := 0; i < 20; i++ {
+		leftKeys = append(leftKeys, "k"+strconv.Itoa(i))
+		rightKeys = append(rightKeys, "k"+strconv.Itoa(i+10))
+	}
+	leftKeys = append(leftKeys, "3", "1")
+	rightKeys = append(rightKeys, "2", "1")
+	for at, k := range leftKeys {
+		left[k] = at
+	}
+	for at, k := range rightKeys {
+		right[k] = 100 + at
+	}
+	leftVals, rightVals := []int{}, []int{}
+	for _, k := range leftKeys {
+		leftVals = append(leftVals, left[k])
+	}
+	for _, k := range rightKeys {
+		rightVals = append(rightVals, right[k])
+	}
+	merged := Union(FromEntries(leftKeys, leftVals), FromEntries(rightKeys, rightVals))
+	want := []string{"1", "2", "3"}
+	want = append(want, rightKeys[:20]...)
+	want = append(want, leftKeys[:10]...)
+	if got := Keys(merged); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Union Keys = %v, want %v", got, want)
+	}
+	for _, k := range want {
+		value, _ := Lookup(k, merged)
+		expected, fromLeft := left[k]
+		if !fromLeft {
+			expected = right[k]
+		}
+		if value != expected {
+			t.Fatalf("Union %s = %d, want %d", k, value, expected)
+		}
+	}
+}
+
+func TestKeepingKeptAndWithValuesRunAFilterAndAMapInTheProgramsOwnLoop(t *testing.T) {
+	keys := []string{"b", "7", "a", "3"}
+	for i := 0; i < 20; i++ {
+		keys = append(keys, "k"+strconv.Itoa(i))
+	}
+	vals := make([]int, len(keys))
+	for at := range vals {
+		vals[at] = at
+	}
+	source := FromEntries(keys, vals)
+	tripled := make([]int, len(source.Vals))
+	for slot, value := range source.Vals {
+		tripled[slot] = value * 3
+	}
+	mapped := WithValues(source, tripled)
+	kept := Keeping[string](mapped)
+	for slot, value := range mapped.Vals {
+		if value%2 == 0 {
+			Keep(kept, mapped, slot, strconv.Itoa(value))
+		}
+	}
+	filtered := Kept(kept)
+	want := []string{"b", "a", "k0", "k2", "k4", "k6", "k8", "k10", "k12", "k14", "k16", "k18"}
+	if got := Keys(filtered); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Kept Keys = %v, want %v", got, want)
+	}
+	if value, found := Lookup("k18", filtered); !found || value != "66" {
+		t.Fatalf("Lookup k18 = %q, %v", value, found)
+	}
+	if _, found := Lookup("k1", filtered); found {
+		t.Fatalf("Lookup k1 found a dropped entry")
+	}
+	odd := Keeping[int](mapped)
+	for slot, value := range mapped.Vals {
+		if value%2 == 1 {
+			Keep(odd, mapped, slot, value)
+		}
+	}
+	if got := Keys(Kept(odd)); !reflect.DeepEqual(got[:3], []string{"3", "7", "k1"}) {
+		t.Fatalf("Kept Keys of odd values = %v", got)
+	}
+}

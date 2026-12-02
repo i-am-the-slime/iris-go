@@ -220,6 +220,13 @@ func Union[A any](left, right *struct {
 	if capacity > scanLimit {
 		merged.Index = r.indexWithRoom(capacity)
 	}
+	if l.Index.built() {
+		// Taking left's entries in the order they came rather than in property order moves only
+		// its array-index keys, which property order sorts by value anyway, so they go in as
+		// they lie, with the hashes left keeps.
+		merged.setAllHashed(l.Keys, l.Index.hashes, l.Vals)
+		return out(merged)
+	}
 	l.each(func(k string, v A) bool {
 		merged.set(k, v)
 		return true
@@ -369,6 +376,26 @@ func Entries[A any](m *struct {
 	Vals  []A
 }) iter.Seq2[string, A] {
 	return of(m).each
+}
+
+// InPropertyOrder is a table whose Keys and Vals hold m's entries in property order, for a loop
+// that reads them there: m itself unless it holds array-index keys, which come first, by value.
+// Only its Keys and Vals are read.
+func InPropertyOrder[A any](m *struct {
+	Index Index
+	Ints  int
+	Keys  []string
+	Vals  []A
+}) *struct {
+	Index Index
+	Ints  int
+	Keys  []string
+	Vals  []A
+} {
+	if m.Ints < oneArrayIndex {
+		return m
+	}
+	return out(of(m).reordered())
 }
 
 // New implements Foreign.Object.ST.new.
@@ -655,22 +682,76 @@ func sharing[A, B any](t *table[A], vals []B) *table[B] {
 	return &table[B]{Index: t.Index, Ints: t.Ints &^ lent, Keys: t.Keys, Vals: vals}
 }
 
-// set hashes k once, to look it up and to index it when it is new.
+// set hashes k once, to look it up and to index it when it is new. It probes the index itself
+// and puts a new key in the empty cell its probe stopped at, rather than asking the Index,
+// which saves calls and a second probe on every write.
 func (t *table[A]) set(k string, v A) {
 	if !t.Index.built() {
-		if i, ok := t.slot(k); ok {
-			t.Vals[i] = v
-			return
-		}
-		t.add(k, v)
+		t.setScanned(k, v)
 		return
 	}
 	h := hashOf(k)
-	if i, ok := t.Index.find(t.Keys, k, h); ok {
+	index := &t.Index
+	if 2*(len(index.hashes)+1) > len(index.cells) {
+		index.rehash(cellsFor(len(index.hashes) + 1))
+	}
+	cells, hashes, keys := index.cells, index.hashes, t.Keys
+	mask := uint32(len(cells) - 1)
+	at := h & mask
+	for cell := cells[at]; cell != 0; cell = cells[at] {
+		if slot := int(cell) - 1; hashes[slot] == h && keys[slot] == k {
+			t.Vals[slot] = v
+			return
+		}
+		at = (at + 1) & mask
+	}
+	index.hashes = append(hashes, h)
+	cells[at] = uint32(len(index.hashes))
+	if isArrayIndex(k) {
+		t.Ints += oneArrayIndex
+	}
+	t.Keys = append(t.Keys, k)
+	t.Vals = append(t.Vals, v)
+}
+
+// setScanned is set in a table without an index, which it gets once it holds more than
+// scanLimit keys.
+func (t *table[A]) setScanned(k string, v A) {
+	if i, ok := t.slot(k); ok {
 		t.Vals[i] = v
 		return
 	}
-	t.addHashed(k, h, v)
+	t.add(k, v)
+}
+
+// setAllHashed is set of every entry of keys and vals, whose hashes come along with them, in
+// one loop that keeps the table's slices in locals.
+func (t *table[A]) setAllHashed(keys []string, hashes []uint32, vals []A) {
+	index := &t.Index
+	if 2*(len(index.hashes)+len(keys)) > len(index.cells) {
+		index.rehash(cellsFor(len(index.hashes) + len(keys)))
+	}
+	cells, held, kept, values := index.cells, index.hashes, t.Keys, t.Vals
+	mask := uint32(len(cells) - 1)
+	ints := t.Ints
+entries:
+	for slot, k := range keys {
+		h := hashes[slot]
+		at := h & mask
+		for cell := cells[at]; cell != 0; cell = cells[at] {
+			if found := int(cell) - 1; held[found] == h && kept[found] == k {
+				values[found] = vals[slot]
+				continue entries
+			}
+			at = (at + 1) & mask
+		}
+		if isArrayIndex(k) {
+			ints += oneArrayIndex
+		}
+		held, kept, values = append(held, h), append(kept, k), append(values, vals[slot])
+		cells[at] = uint32(len(held))
+	}
+	index.hashes, t.Keys, t.Vals, t.Ints = held, kept, values, ints
 }
 
 // add appends an entry for a key that t does not hold.
@@ -748,12 +829,27 @@ func (t *table[A]) order() []int {
 	return append(slots, others...)
 }
 
+// reordered is a table of t's keys and values in property order, without an index.
+func (t *table[A]) reordered() *table[A] {
+	slots := t.order()
+	keys, vals := make([]string, len(slots)), make([]A, len(slots))
+	for at, slot := range slots {
+		keys[at], vals[at] = t.Keys[slot], t.Vals[slot]
+	}
+	return &table[A]{Keys: keys, Vals: vals}
+}
+
 // isArrayIndex tells whether JavaScript treats k as an array index, deciding
 // most keys by their first byte.
 func isArrayIndex(k string) bool {
-	if k == "" || k[0]-'0' > 9 {
-		return false
-	}
+	return len(k) > 0 && k[0]-'0' <= 9 && isArrayIndexOfDigits(k)
+}
+
+// isArrayIndexOfDigits is isArrayIndex of a key that starts with a digit, kept out of line so
+// that isArrayIndex inlines where it decides most keys by their first byte.
+//
+//go:noinline
+func isArrayIndexOfDigits(k string) bool {
 	_, ok := arrayIndex(k)
 	return ok
 }
@@ -838,4 +934,98 @@ func Adopt[A any](m *struct {
 	if len(keys) > scanLimit {
 		t.Index = indexing(keys, len(keys))
 	}
+}
+
+// WithValues is an object of source's keys, in its order, holding vals, one per key: a map over
+// source that the program runs in a loop of its own. It shares source's keys and index.
+func WithValues[B, A any](source *struct {
+	Index Index
+	Ints  int
+	Keys  []string
+	Vals  []A
+}, vals []B) *struct {
+	Index Index
+	Ints  int
+	Keys  []string
+	Vals  []B
+} {
+	return out(sharing(of(source), vals))
+}
+
+// Keeping is an empty object with room for every entry of source, for a filter over source
+// that the program runs in a loop of its own: Keep adds the entries it keeps, and Kept indexes
+// them once they are all in.
+func Keeping[B, A any](source *struct {
+	Index Index
+	Ints  int
+	Keys  []string
+	Vals  []A
+}) *struct {
+	Index Index
+	Ints  int
+	Keys  []string
+	Vals  []B
+} {
+	count := len(source.Keys)
+	// Ints holds source's count until Kept counts the kept array-index keys, if source has any.
+	kept := &table[B]{
+		Ints: source.Ints &^ lent,
+		Keys: make([]string, 0, count),
+		Vals: make([]B, 0, count),
+	}
+	if source.Index.built() {
+		kept.Index.hashes = make([]uint32, 0, count)
+	}
+	return out(kept)
+}
+
+// Keep adds source's entry at slot, holding v, to kept, which Keeping made for source. The
+// entries go in the order they lie in source, which puts the kept keys in the same property
+// order as visiting them in source's property order would.
+func Keep[B, A any](kept *struct {
+	Index Index
+	Ints  int
+	Keys  []string
+	Vals  []B
+}, source *struct {
+	Index Index
+	Ints  int
+	Keys  []string
+	Vals  []A
+}, slot int, v B) {
+	kept.Keys = append(kept.Keys, source.Keys[slot])
+	kept.Vals = append(kept.Vals, v)
+	if source.Index.built() {
+		kept.Index.hashes = append(kept.Index.hashes, source.Index.hashes[slot])
+	}
+}
+
+// Kept is kept once Keep has added every entry it keeps: indexed by the hashes its entries
+// brought along, and counting its array-index keys.
+func Kept[B any](kept *struct {
+	Index Index
+	Ints  int
+	Keys  []string
+	Vals  []B
+}) *struct {
+	Index Index
+	Ints  int
+	Keys  []string
+	Vals  []B
+} {
+	t := of(kept)
+	hashes := t.Index.hashes
+	t.Index = Index{}
+	if t.Ints >= oneArrayIndex {
+		t.Ints = 0
+		for _, k := range t.Keys {
+			if isArrayIndex(k) {
+				t.Ints += oneArrayIndex
+			}
+		}
+	}
+	if len(t.Keys) > scanLimit {
+		t.Index = reindexing(hashes, len(hashes))
+	}
+	return kept
 }

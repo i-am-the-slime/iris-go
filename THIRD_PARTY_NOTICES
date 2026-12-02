@@ -23,6 +23,9 @@ Parts of this module are derived from gopurs
   then the elements written in a plain loop; and its lanes over a range (emit/lanes.rs) count up
   and down in separate loops with constant offsets, as emitRangeLanes32 in
   src/Gopurs/ArrayProducerFold.purs does.
+- object: the key hash (hashObjectKey), the four-byte cells of entry positions probed against
+  the stored hashes, and a union that takes the left object's stored hashes along instead of
+  hashing its keys again, after gopurs's ObjectTable in runtime/runtime.go.
 
 gopurs license
 --------------
