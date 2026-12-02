@@ -198,3 +198,21 @@ func TestSumCodePointPrefixAddsWhatTheTakenPrefixHolds(t *testing.T) {
 		}
 	}
 }
+
+func TestTheStringOfAnASCIICharacterHoldsItAloneWithoutAllocating(t *testing.T) {
+	for code := rune(0); code < 0x80; code++ {
+		if got := RuneString(code); got != string(code) || len(got) != 1 {
+			t.Fatalf("RuneString(%d) = %q", code, got)
+		}
+	}
+	if got := RuneString('é'); got != "é" {
+		t.Fatalf("RuneString('é') = %q", got)
+	}
+	if got := RuneString(0xD800); got != loneLeading {
+		t.Fatalf("RuneString(0xD800) = %q", got)
+	}
+	allocations := testing.AllocsPerRun(100, func() { _ = CharSingleton(',') })
+	if allocations != 0 {
+		t.Fatalf("%v allocations for an ASCII character's string", allocations)
+	}
+}

@@ -241,8 +241,12 @@ func AppendRune(b []byte, r rune) []byte {
 }
 
 // RuneString is the string of one code point or lone surrogate, which
-// string(r) would turn into U+FFFD.
+// string(r) would turn into U+FFFD. An ASCII one is a slice of asciiCharacters,
+// which string(r) would allocate.
 func RuneString(r rune) string {
+	if uint32(r) < utf8.RuneSelf {
+		return asciiCharacters[r : r+1]
+	}
 	if !isSurrogate(r) {
 		return string(r)
 	}
@@ -483,3 +487,12 @@ func SumJoinedCodePoints(parts []string, initial int) int {
 func SumCodePointPrefix(count int, s string, initial int) int {
 	return sumCodePointPrefix(count, s, initial)
 }
+
+// asciiCharacters holds every ASCII character at the position of its code.
+var asciiCharacters = func() string {
+	characters := make([]byte, utf8.RuneSelf)
+	for code := range characters {
+		characters[code] = byte(code)
+	}
+	return string(characters)
+}()
