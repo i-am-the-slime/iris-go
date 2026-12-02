@@ -6,6 +6,10 @@
 // A key is hashed once by the hash it is made with, cheaper than Go's own for short Strings and
 // for records of an Int and a String, and found by linear probing over the stored hashes. This
 // follows gopurs's ordStrOAMap and ordTupleISOAMap (see THIRD_PARTY_NOTICES).
+//
+// A map of at most [smallSize] entries has no table: its keys are compared one after another,
+// which costs less than hashing them, and it is made without the table's allocations. Objects
+// such as `Map.fromFoldable [ "name" /\ name, "email" /\ email ]` are such maps.
 package oamap
 
 import (
@@ -17,7 +21,7 @@ import (
 )
 
 // Map holds its entries at positions 0 to len(keys)-1; a slot holds a position plus one, or 0
-// where it is empty.
+// where it is empty. A map without slots is small ([smallSize]): it has no hashes either.
 type Map[K comparable, V any] struct {
 	hash func(K) uint32
 	// strings tells that the keys are Strings, which String hashes without a call through hash.
@@ -45,9 +49,16 @@ func New[K comparable, V any](hash func(K) uint32, compare func(K, K) int) *Map[
 	return &Map[K, V]{hash: hash, compare: compare}
 }
 
+// smallSize is the most entries a map holds without a table.
+const smallSize = 8
+
 // NewSized answers an empty map with room for as many entries.
 func NewSized[K comparable, V any](hash func(K) uint32, compare func(K, K) int, size int) *Map[K, V] {
 	m := New[K, V](hash, compare)
+	if size <= smallSize {
+		m.keys, m.values = make([]K, 0, size), make([]V, 0, size)
+		return m
+	}
 	m.grow(size)
 	return m
 }
@@ -74,17 +85,36 @@ func (m *Map[K, V]) find(key K, hash uint32) (int, bool) {
 	}
 }
 
+// at answers the position of the key, and whether it is there.
+func (m *Map[K, V]) at(key K) (int, bool) {
+	if m.slots == nil {
+		return m.smallFind(key)
+	}
+	slot, found := m.find(key, m.hashOf(key))
+	return position(m.slots[slot]) - 1, found
+}
+
+// smallFind answers the position of the key in a small map, and whether it is there.
+func (m *Map[K, V]) smallFind(key K) (int, bool) {
+	for at := range m.keys {
+		if m.keys[at] == key {
+			return at, true
+		}
+	}
+	return 0, false
+}
+
 func (m *Map[K, V]) Lookup(key K) (V, bool) {
 	if m == nil || len(m.keys) == 0 {
 		var none V
 		return none, false
 	}
-	slot, found := m.find(key, m.hashOf(key))
+	at, found := m.at(key)
 	if !found {
 		var none V
 		return none, false
 	}
-	return m.values[position(m.slots[slot])-1], true
+	return m.values[at], true
 }
 
 // Take is Lookup of a value the program writes back under the same key, or drops with the map:
@@ -95,13 +125,13 @@ func (m *Map[K, V]) Take(key K) (V, bool) {
 		var none V
 		return none, false
 	}
-	slot, found := m.find(key, m.hashOf(key))
+	at, found := m.at(key)
 	if !found {
 		m.taken = 0
 		var none V
 		return none, false
 	}
-	m.taken, m.takenKey = position(m.slots[slot]), key
+	m.taken, m.takenKey = at+1, key
 	return m.values[m.taken-1], true
 }
 
@@ -141,6 +171,18 @@ func (m *Map[K, V]) wasTaken(key K) bool {
 
 // Insert stores the value under the key.
 func (m *Map[K, V]) Insert(key K, value V) {
+	if m.slots == nil {
+		if at, found := m.smallFind(key); found {
+			m.values[at] = value
+			return
+		}
+		if len(m.keys) < smallSize {
+			m.keys = append(m.keys, key)
+			m.values = append(m.values, value)
+			m.order = nil
+			return
+		}
+	}
 	if 4*(len(m.keys)+1) > 3*len(m.slots) {
 		m.grow(2 * (len(m.keys) + 1))
 	}
@@ -160,6 +202,18 @@ func (m *Map[K, V]) Insert(key K, value V) {
 // Entry answers where the key's value is, stored as the zero value first when the key is new:
 // `*m.Entry(key) += value` adds to it with one search.
 func (m *Map[K, V]) Entry(key K) *V {
+	if m.slots == nil {
+		if at, found := m.smallFind(key); found {
+			return &m.values[at]
+		}
+		if len(m.keys) < smallSize {
+			var zero V
+			m.keys = append(m.keys, key)
+			m.values = append(m.values, zero)
+			m.order = nil
+			return &m.values[len(m.values)-1]
+		}
+	}
 	if 4*(len(m.keys)+1) > 3*len(m.slots) {
 		m.grow(2 * (len(m.keys) + 1))
 	}
@@ -176,8 +230,12 @@ func (m *Map[K, V]) Entry(key K) *V {
 	return &m.values[position(m.slots[slot])-1]
 }
 
-// grow makes room for as many entries, in a table at most three quarters full.
+// grow makes room for as many entries, in a table at most three quarters full, and hashes
+// the keys of a small map, which come into the table.
 func (m *Map[K, V]) grow(entries int) {
+	for len(m.hashes) < len(m.keys) {
+		m.hashes = append(m.hashes, m.hashOf(m.keys[len(m.hashes)]))
+	}
 	size := 8
 	for 3*size < 4*entries {
 		size *= 2
@@ -208,6 +266,10 @@ func (m *Map[K, V]) Delete(key K) {
 		return
 	}
 	m.taken = 0
+	if m.slots == nil {
+		m.smallDelete(key)
+		return
+	}
 	slot, found := m.find(key, m.hashOf(key))
 	if !found {
 		return
@@ -224,6 +286,21 @@ func (m *Map[K, V]) Delete(key K) {
 	var noValue V
 	m.keys[last], m.values[last] = noKey, noValue
 	m.keys, m.values, m.hashes = m.keys[:last], m.values[:last], m.hashes[:last]
+	m.order = nil
+}
+
+// smallDelete is Delete in a small map, which has no slots to move.
+func (m *Map[K, V]) smallDelete(key K) {
+	at, found := m.smallFind(key)
+	if !found {
+		return
+	}
+	last := len(m.keys) - 1
+	m.keys[at], m.values[at] = m.keys[last], m.values[last]
+	var noKey K
+	var noValue V
+	m.keys[last], m.values[last] = noKey, noValue
+	m.keys, m.values = m.keys[:last], m.values[:last]
 	m.order = nil
 }
 
@@ -348,13 +425,35 @@ func (m *Map[K, V]) Backward() iter.Seq2[K, V] {
 	}
 }
 
-// Entries answers the keys in ascending order and the values in theirs.
+// Entries answers the keys in ascending order and the values in theirs. A small map answers its
+// own arrays, sorted where they are, which its next write changes: the compiler asks for them
+// where it turns the map into a tree or an object, and writes the map no more.
 func (m *Map[K, V]) Entries() ([]K, []V) {
+	if m != nil && m.slots == nil {
+		return m.smallEntries()
+	}
 	keys := make([]K, 0, m.Len())
 	values := make([]V, 0, m.Len())
 	for key, value := range m.All() {
 		keys, values = append(keys, key), append(values, value)
 	}
+	return keys, values
+}
+
+// smallEntries is Entries of a small map: its entries sorted by insertion where they are, which
+// a small map may do, no slot holding their positions. A Take's position and the order are then
+// forgotten.
+func (m *Map[K, V]) smallEntries() ([]K, []V) {
+	keys, values := slices.Clip(m.keys), slices.Clip(m.values)
+	for at := 1; at < len(keys); at++ {
+		key, value := keys[at], values[at]
+		to := at
+		for ; to > 0 && m.compare(key, keys[to-1]) < 0; to-- {
+			keys[to], values[to] = keys[to-1], values[to-1]
+		}
+		keys[to], values[to] = key, value
+	}
+	m.taken, m.order = 0, nil
 	return keys, values
 }
 

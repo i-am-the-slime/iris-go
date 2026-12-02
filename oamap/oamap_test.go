@@ -196,3 +196,36 @@ func TestAValueTakenAndPutBackAgreesWithAGoMapWhateverCameBetween(t *testing.T) 
 		t.Fatalf("%d pairs, want %d", pairs.Len(), len(counts))
 	}
 }
+
+func TestASmallMapAgreesWithAGoMapAsItGrowsPastSmallAndShrinksBack(t *testing.T) {
+	random := rand.New(rand.NewPCG(7, 8))
+	for _, size := range []int{0, 3, smallSize, smallSize + 1} {
+		m := NewStrings[int](size)
+		model := map[string]int{}
+		for step := range 400 {
+			key := "k" + strconv.Itoa(random.IntN(smallSize+3))
+			switch random.IntN(5) {
+			case 0:
+				m.Delete(key)
+				delete(model, key)
+			case 1:
+				*m.Entry(key) += step
+				model[key] += step
+			case 2:
+				if value, found := m.Take(key); found && !m.PutBack(key, value+1) {
+					t.Fatalf("%q was taken but not put back", key)
+				}
+				if _, found := model[key]; found {
+					model[key]++
+				}
+			default:
+				m.Insert(key, step)
+				model[key] = step
+			}
+			if m.Len() != len(model) {
+				t.Fatalf("size %d: %d entries, want %d", size, m.Len(), len(model))
+			}
+			checkStrings(t, m, model)
+		}
+	}
+}
