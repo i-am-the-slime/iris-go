@@ -4,6 +4,7 @@
 package prim
 
 import (
+	"iter"
 	"math/bits"
 	"strings"
 	"unicode/utf16"
@@ -497,6 +498,35 @@ func StringToCharArray(s string) []rune {
 	return chars
 }
 
+// EachCodeUnit yields the chars StringToCharArray(s) holds, with their positions, without
+// making the array: the loop a fold or search over toCharArray runs. Small enough to inline,
+// so that the ASCII loop and the consumer's body become one loop; the first wider char hands
+// the rest to eachWideCodeUnit.
+func EachCodeUnit(s string) iter.Seq2[int, rune] {
+	return func(yield func(int, rune) bool) {
+		for index := 0; index < len(s); index++ {
+			if s[index] >= utf8.RuneSelf {
+				eachWideCodeUnit(s, index, yield)
+				return
+			}
+			if !yield(index, rune(s[index])) {
+				return
+			}
+		}
+	}
+}
+
+// eachWideCodeUnit yields the code units of s from the byte at offset on, where all before it
+// were ASCII: their position goes on from offset.
+func eachWideCodeUnit(s string, offset int, yield func(int, rune) bool) {
+	units := make([]rune, len(s)-offset)
+	count := decodeCodeUnits(units, s[offset:])
+	for at, unit := range units[:count] {
+		if !yield(offset+at, unit) {
+			return
+		}
+	}
+}
 // decodeCodeUnits writes the code units of s to units, each invalid byte as
 // one U+FFFD, and returns how many it wrote, never more than len(s).
 func decodeCodeUnits(units []rune, s string) int {
