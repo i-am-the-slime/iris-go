@@ -122,3 +122,25 @@ func TestKeysThatDifferInALateByteLandApart(t *testing.T) {
 		t.Fatalf("1000 keys share %d of 2048 slots", len(slots))
 	}
 }
+
+func TestALoopFromTheLastEntryMayDeleteTheEntryItIsGiven(t *testing.T) {
+	m := NewStrings[int](0)
+	model := map[string]int{}
+	for number := range 1000 {
+		key := "k" + strconv.Itoa(number*7919%1000)
+		m.Insert(key, number)
+		model[key] = number
+	}
+	visited := 0
+	for key, value := range m.EachFromLast() {
+		visited++
+		if value%3 != 0 {
+			m.Delete(key)
+			delete(model, key)
+		}
+	}
+	if visited != 1000 {
+		t.Fatalf("visited %d entries, want 1000", visited)
+	}
+	checkStrings(t, m, model)
+}

@@ -236,6 +236,22 @@ func (m *Map[K, V]) Each() iter.Seq2[K, V] {
 	}
 }
 
+// EachFromLast yields the entries in no order of their keys, from the last position to the first,
+// so that the loop may delete the entry it is given: Delete moves the last entry into its
+// position, and the loop has passed that one already.
+func (m *Map[K, V]) EachFromLast() iter.Seq2[K, V] {
+	return func(yield func(K, V) bool) {
+		if m == nil {
+			return
+		}
+		for at := len(m.keys) - 1; at >= 0; at-- {
+			if !yield(m.keys[at], m.values[at]) {
+				return
+			}
+		}
+	}
+}
+
 // sorted answers the positions in ascending order of their keys.
 func (m *Map[K, V]) sorted() []int32 {
 	if m.order == nil || len(m.order) != len(m.keys) {
