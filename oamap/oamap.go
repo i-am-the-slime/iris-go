@@ -33,6 +33,11 @@ type Map[K comparable, V any] struct {
 	// order holds the positions in ascending order of their keys, nil when a write made it
 	// stale.
 	order []int32
+	// taken is the position plus one of the entry the last Take found, 0 when there is none or a
+	// Delete may have moved it, and takenKey the key it was found by: PutBack of that key stores
+	// there without a search.
+	taken    int
+	takenKey K
 }
 
 // New answers an empty map whose keys hash and compare as given.
@@ -82,6 +87,24 @@ func (m *Map[K, V]) Lookup(key K) (V, bool) {
 	return m.values[position(m.slots[slot])-1], true
 }
 
+// Take is Lookup of a value the program writes back under the same key, or drops with the map:
+// it keeps the entry's position, so that PutBack of the key stores there without hashing the key
+// again.
+func (m *Map[K, V]) Take(key K) (V, bool) {
+	if m == nil || len(m.keys) == 0 {
+		var none V
+		return none, false
+	}
+	slot, found := m.find(key, m.hashOf(key))
+	if !found {
+		m.taken = 0
+		var none V
+		return none, false
+	}
+	m.taken, m.takenKey = position(m.slots[slot]), key
+	return m.values[m.taken-1], true
+}
+
 func (m *Map[K, V]) Member(key K) bool {
 	_, found := m.Lookup(key)
 	return found
@@ -90,6 +113,30 @@ func (m *Map[K, V]) Member(key K) bool {
 func (m *Map[K, V]) Get(key K) V {
 	value, _ := m.Lookup(key)
 	return value
+}
+
+// PutBack stores the value where the last Take found the key, when given the very key Take was,
+// and answers whether it did: `if !m.PutBack(key, value) { m.Insert(key, value) }` writes back
+// what Take found with one search. Small enough to inline, so that the value is stored where its
+// type is known.
+func (m *Map[K, V]) PutBack(key K, value V) bool {
+	taken := m.taken
+	if taken == 0 || !m.wasTaken(key) {
+		return false
+	}
+	m.taken = 0
+	m.values[taken-1] = value
+	return true
+}
+
+// wasTaken tells whether the key is the one Take was given last: the very String, without
+// reading its bytes, or an equal key of another type.
+func (m *Map[K, V]) wasTaken(key K) bool {
+	if m.strings {
+		given, taken := *(*string)(unsafe.Pointer(&key)), *(*string)(unsafe.Pointer(&m.takenKey))
+		return len(given) == len(taken) && unsafe.StringData(given) == unsafe.StringData(taken)
+	}
+	return key == m.takenKey
 }
 
 // Insert stores the value under the key.
@@ -160,6 +207,7 @@ func (m *Map[K, V]) Delete(key K) {
 	if m == nil || len(m.keys) == 0 {
 		return
 	}
+	m.taken = 0
 	slot, found := m.find(key, m.hashOf(key))
 	if !found {
 		return

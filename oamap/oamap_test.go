@@ -144,3 +144,55 @@ func TestALoopFromTheLastEntryMayDeleteTheEntryItIsGiven(t *testing.T) {
 	}
 	checkStrings(t, m, model)
 }
+
+func TestAValueTakenAndPutBackAgreesWithAGoMapWhateverCameBetween(t *testing.T) {
+	random := rand.New(rand.NewPCG(5, 6))
+	m := NewStrings[int](0)
+	pairs := New[pair, int](hashPair, comparePair)
+	model := map[string]int{}
+	counts := map[pair]int{}
+	for step := range 5000 {
+		key := "key" + strconv.Itoa(random.IntN(300))
+		old, found := m.Take(key)
+		if found != (model[key] != 0) || old != model[key] {
+			t.Fatalf("took %d, %v under %q, want %d", old, found, key, model[key])
+		}
+		switch step % 5 {
+		case 3:
+			other := "key" + strconv.Itoa(random.IntN(300))
+			m.Delete(other)
+			delete(model, other)
+		case 4:
+			other := "key" + strconv.Itoa(random.IntN(300))
+			m.Insert(other, step+1)
+			model[other] = step + 1
+		}
+		// An equal String that is not the one taken is put back by a search.
+		given := key
+		if step%7 == 0 {
+			given = string([]byte(key))
+		}
+		if !m.PutBack(given, old+step+1) {
+			m.Insert(given, old+step+1)
+		}
+		model[key] = old + step + 1
+		pair := pair{step % 50, key}
+		counted, _ := pairs.Take(pair)
+		if !pairs.PutBack(pair, counted+1) {
+			pairs.Insert(pair, counted+1)
+		}
+		counts[pair]++
+	}
+	checkStrings(t, m, model)
+	if m.PutBack("key1", 0) {
+		t.Fatalf("put back a value nothing took")
+	}
+	for pair, count := range counts {
+		if pairs.Get(pair) != count {
+			t.Fatalf("%v counted %d, want %d", pair, pairs.Get(pair), count)
+		}
+	}
+	if pairs.Len() != len(counts) {
+		t.Fatalf("%d pairs, want %d", pairs.Len(), len(counts))
+	}
+}
