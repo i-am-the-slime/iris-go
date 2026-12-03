@@ -1,10 +1,11 @@
 package prim
 
 import (
+	"math/rand/v2"
 	"reflect"
 	"strings"
-	"unicode/utf8"
 	"testing"
+	"unicode/utf8"
 )
 
 // A view answers every question exactly as the walking operation it stands
@@ -130,6 +131,38 @@ func TestASCIITextFindsANonASCIIByteAtEveryPosition(t *testing.T) {
 			marked := plain[:at] + "\x80" + plain[at+1:]
 			if got := ASCIIText(marked); got != "" {
 				t.Errorf("ASCIIText(%q) = %q, want \"\"", marked, got)
+			}
+		}
+	}
+}
+
+func TestTheViewsOfALongTextAndItsPrefixesAnswerAsTheTextsDoOverAndOver(t *testing.T) {
+	random := rand.New(rand.NewPCG(7, 8))
+	for _, text := range longCodeUnitSamples() {
+		for _, s := range []string{text, text[:len(text)/2], text, text[:len(text)-1]} {
+			units := codeUnits(s)
+			wantASCII := ""
+			if len(units) == len(s) && ValidString(s) {
+				wantASCII = s
+			}
+			for range 3 {
+				if got := ASCIIText(s); got != wantASCII {
+					t.Fatalf("ASCIIText of a %d-byte text = %d bytes, want %d", len(s), len(got), len(wantASCII))
+				}
+				view := UTF16WithASCII(ASCIIText(s), s)
+				if view.Length() != len(units) {
+					t.Fatalf("Length() = %d, want %d", view.Length(), len(units))
+				}
+				for range 50 {
+					at := random.IntN(len(units) + 1)
+					end := min(at+random.IntN(20), len(units))
+					if got, want := view.Slice(at, end), wholeSlice(at, end, s); got != want {
+						t.Fatalf("Slice(%d, %d) = %q, want %q", at, end, got, want)
+					}
+					if got, want := maybeViewCharAt(view, at), maybeCharAt(at, s); got != want {
+						t.Fatalf("CharAt(%d) = %v, want %v", at, got, want)
+					}
+				}
 			}
 		}
 	}

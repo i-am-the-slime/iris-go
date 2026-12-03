@@ -238,3 +238,89 @@ func TestCodeUnitIndexOfCountsTheTextBeforeALongSearch(t *testing.T) {
 		}
 	}
 }
+
+// longCodeUnitSamples are texts long enough for the walks to mark them: one
+// ASCII, one ASCII up to a single astral character, and mixtures with and
+// without bytes that are not UTF-8.
+func longCodeUnitSamples() []string {
+	samples := []string{
+		strings.Repeat("(define x 42) ", 400),
+		strings.Repeat("(define x 42) ", 300) + "\U0001F600" + strings.Repeat("abc", 300),
+	}
+	random := rand.New(rand.NewPCG(3, 4))
+	for _, fragments := range [][]string{codeUnitFragments[:8], codeUnitFragments} {
+		for range 3 {
+			var builder strings.Builder
+			previous := ""
+			for builder.Len() < 3000+random.IntN(3000) {
+				fragment := fragments[random.IntN(len(fragments))]
+				if previous == leadingSurrogate && (fragment == trailingSurrogate || fragment == "\xed\xbf\xbf") {
+					continue
+				}
+				builder.WriteString(fragment)
+				previous = fragment
+			}
+			samples = append(samples, builder.String())
+		}
+	}
+	return samples
+}
+
+func TestCodeUnitWalksFarIntoALongTextAgreeWithTheWholeStringConversionInAnyOrder(t *testing.T) {
+	random := rand.New(rand.NewPCG(5, 6))
+	for _, s := range longCodeUnitSamples() {
+		units := codeUnits(s)
+		length := len(units)
+		forward := make([]int, 0, length/7+1)
+		for at := 0; at <= length; at += 7 {
+			forward = append(forward, at)
+		}
+		backward := make([]int, len(forward))
+		for index, at := range forward {
+			backward[len(forward)-1-index] = at
+		}
+		shuffled := random.Perm(length + 1)[:400]
+		for _, positions := range [][]int{forward, backward, shuffled} {
+			for _, at := range positions {
+				end := min(at+1+random.IntN(40), length)
+				if got, want := CodeUnitSlice(at, end, s), wholeSlice(at, end, s); got != want {
+					t.Fatalf("CodeUnitSlice(%d, %d) = %q, want %q", at, end, got, want)
+				}
+				if got, want := CodeUnitTake(at, s), referenceString(units[:at]); got != want {
+					t.Fatalf("CodeUnitTake(%d) differs", at)
+				}
+				if got, want := CodeUnitDrop(at, s), referenceString(units[at:]); got != want && ValidString(s) {
+					t.Fatalf("CodeUnitDrop(%d) differs", at)
+				}
+				want := nothingChar
+				if at < length {
+					want = justChar(rune(units[at]))
+				}
+				if got := maybeCharAt(at, s); got != want {
+					t.Fatalf("CodeUnitCharAt(%d) = %v, want %v", at, got, want)
+				}
+				for _, pattern := range []string{"(", "é", "\U0001F600", "zz"} {
+					if got, want := maybeIndexOfStartingAt(pattern, at, s), wholeIndexOf(pattern, at, s); got != want {
+						t.Fatalf("CodeUnitIndexOfStartingAt(%q, %d) = %v, want %v", pattern, at, got, want)
+					}
+					if got, want := maybeLastIndexOfStartingAt(pattern, at, s), wholeLastIndexOf(pattern, at, s); got != want {
+						t.Fatalf("CodeUnitLastIndexOfStartingAt(%q, %d) = %v, want %v", pattern, at, got, want)
+					}
+				}
+				if got := CodeUnitLength(s[:len(s)-at%5]); got != len(codeUnits(s[:len(s)-at%5])) {
+					t.Fatalf("CodeUnitLength of a prefix = %d", got)
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkCodeUnitSliceOfTokensAcrossALongText(b *testing.B) {
+	source := strings.Repeat("(define (square x) (* x x)) ", 70000) + "ü"
+	length := CodeUnitLength(source)
+	for b.Loop() {
+		for at := 0; at+6 <= length; at += 4096 {
+			_ = CodeUnitSlice(at, at+6, source)
+		}
+	}
+}

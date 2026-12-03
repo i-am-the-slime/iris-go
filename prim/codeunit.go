@@ -24,7 +24,7 @@ import (
 // unit ends between that character's surrogates, and whether the bytes before
 // the offset are valid UTF-8.
 func codeUnitBoundary(s string, n int) (offset int, split bool, valid bool) {
-	offset, units := wholeCharacterPrefix(s, n)
+	offset, units := markedPrefix(s, n)
 	valid = true
 	for offset < len(s) && units < n {
 		if s[offset] < utf8.RuneSelf {
@@ -122,7 +122,7 @@ func codeUnitLengthUpTo(s string, limit int) (length int, valid bool) {
 	if counted := min(limit, len(s)); shortASCIIPrefix(s, counted) {
 		return counted, true
 	}
-	offset, length := wholeCharacterPrefix(s, limit)
+	offset, length := markedPrefix(s, limit)
 	valid = true
 	for offset < len(s) && length < limit {
 		if s[offset] < utf8.RuneSelf {
@@ -145,8 +145,9 @@ func codeUnitLengthUpTo(s string, limit int) (length int, valid bool) {
 }
 
 // The walks above start after the prefix of whole, valid characters that
-// wholeCharacterPrefix skips, which a build with SIMD counts sixteen bytes at
-// a time and a build without leaves empty, and step over runs of ASCII, which
+// markedPrefix skips: a long text's marks (unitmarks.go), or what
+// wholeCharacterPrefix, which a build with SIMD counts sixteen bytes at a time
+// and a build without leaves empty, skips. They step over runs of ASCII, which
 // is most text, eight bytes at a time.
 
 func allAscii(word uint64) bool {

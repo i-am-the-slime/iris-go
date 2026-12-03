@@ -46,6 +46,13 @@ const (
 
 // UTF16 views text by its UTF-16 code units.
 func UTF16(text string) CodeUnitsView {
+	if len(text) >= markedTextFrom {
+		return longUTF16(text)
+	}
+	return viewUTF16(text)
+}
+
+func viewUTF16(text string) CodeUnitsView {
 	length, valid := codeUnitLengthUpTo(text, len(text))
 	switch {
 	case valid && length == len(text):
@@ -262,9 +269,23 @@ func (view *CodeUnitsView) split(n int) (before string, after string) {
 }
 
 // ASCIIText is text when each of its bytes is ASCII, so that its code units are its bytes, and
-// "" otherwise. Go inlines it, so that telling a short word or field apart costs no call. It reads
-// eight bytes at a time, each eight one load, which Go allows unaligned on every target.
+// "" otherwise. Go inlines it, so that telling a short ASCII word or field apart costs no call.
 func ASCIIText(text string) string {
+	for index := range len(text) {
+		if text[index] >= utf8.RuneSelf || index == 15 {
+			return longerASCIIText(text)
+		}
+	}
+	return text
+}
+
+// longerASCIIText is ASCIIText for text of sixteen bytes or more, or holding a byte beyond ASCII
+// among its first sixteen. It reads eight bytes at a time, each eight one load, which Go allows
+// unaligned on every target, and reads a long text's ASCII-ness off its marks.
+func longerASCIIText(text string) string {
+	if len(text) >= markedTextFrom {
+		return longASCIIText(text)
+	}
 	index := 0
 	for ; index+8 <= len(text); index += 8 {
 		if *(*uint64)(unsafe.Add(unsafe.Pointer(unsafe.StringData(text)), index))&0x8080808080808080 != 0 {
