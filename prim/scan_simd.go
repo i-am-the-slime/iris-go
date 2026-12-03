@@ -385,34 +385,49 @@ func (tables *utf8Tables) errors(chunk archsimd.Uint8x16, previous archsimd.Uint
 // indexByteAfterASCII is strings.IndexByte(s, c), and the length of a prefix
 // of s that is ASCII, all of the bytes before the one found where those are:
 // a search through text that is all ASCII learns, in the same reads, that it
-// can count the bytes before the match as its code units. It walks s a block
-// at a time to the first that holds c or a byte beyond ASCII, both of which
-// set the high bit of a lane, and looks for the first of those in it a byte
-// at a time.
+// can count the bytes before the match as its code units. It walks s two
+// blocks at a time to the first that holds c or a byte beyond ASCII, both of
+// which set the high bit of a lane, and looks for the first of those in them
+// a block, then a byte, at a time. The blocks are read through array
+// pointers, whose lengths spare the loop its bounds tests.
 func indexByteAfterASCII(s string, c byte) (index int, ascii int) {
 	if len(s) < blockSize {
 		return strings.IndexByte(s, c), 0
 	}
-	bytes := stringBytes(s)
+	rest := stringBytes(s)
 	wanted := archsimd.BroadcastUint8x16(c)
-	for ; ascii+blockSize <= len(s); ascii += blockSize {
-		if !asciiBlockWithout(bytes[ascii:ascii+blockSize], wanted) {
-			break
-		}
+	for len(rest) >= 2*blockSize && asciiBlockPairWithout((*[2 * blockSize]byte)(rest), wanted) {
+		rest = rest[2*blockSize:]
 	}
-	return indexByteAfterASCIIRun(s, c, ascii)
+	if len(rest) >= blockSize && asciiBlockWithout((*[blockSize]byte)(rest), wanted) {
+		rest = rest[blockSize:]
+	}
+	return indexByteAfterASCIIRun(s, c, len(s)-len(rest))
 }
 
 // asciiBlockWithout is asciiBlock where the block also holds no byte wanted.
-func asciiBlockWithout(block []byte, wanted archsimd.Uint8x16) bool {
-	block = block[:blockSize]
-	first := archsimd.LoadUint8x16(block[0:16])
-	second := archsimd.LoadUint8x16(block[16:32])
-	third := archsimd.LoadUint8x16(block[32:48])
-	fourth := archsimd.LoadUint8x16(block[48:64])
+func asciiBlockWithout(block *[blockSize]byte, wanted archsimd.Uint8x16) bool {
+	return markedBlock(block, wanted).ReduceMax() < utf8.RuneSelf
+}
+
+// asciiBlockPairWithout is asciiBlockWithout for two blocks at once, with
+// half the reductions.
+func asciiBlockPairWithout(blocks *[2 * blockSize]byte, wanted archsimd.Uint8x16) bool {
+	first := markedBlock((*[blockSize]byte)(blocks[:blockSize]), wanted)
+	second := markedBlock((*[blockSize]byte)(blocks[blockSize:]), wanted)
+	return first.Or(second).ReduceMax() < utf8.RuneSelf
+}
+
+// markedBlock has the high bit set in a lane where one of the block's chunks
+// holds wanted or a byte beyond ASCII.
+func markedBlock(block *[blockSize]byte, wanted archsimd.Uint8x16) archsimd.Uint8x16 {
+	first := archsimd.LoadUint8x16Array((*[chunkSize]byte)(block[0:16]))
+	second := archsimd.LoadUint8x16Array((*[chunkSize]byte)(block[16:32]))
+	third := archsimd.LoadUint8x16Array((*[chunkSize]byte)(block[32:48]))
+	fourth := archsimd.LoadUint8x16Array((*[chunkSize]byte)(block[48:64]))
 	matches := maskBytes(first.Equal(wanted)).Or(maskBytes(second.Equal(wanted))).
 		Or(maskBytes(third.Equal(wanted)).Or(maskBytes(fourth.Equal(wanted))))
-	return first.Or(second).Or(third.Or(fourth)).Or(matches).ReduceMax() < utf8.RuneSelf
+	return first.Or(second).Or(third.Or(fourth)).Or(matches)
 }
 
 // indexByteAfterASCIIRun finishes indexByteAfterASCII from a prefix of s,

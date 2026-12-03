@@ -418,6 +418,26 @@ func TestSearchTextFindsWhatStringsIndexFinds(t *testing.T) {
 	}
 }
 
+func TestIndexByteAfterASCIIFindsTheByteAfterAnASCIIPrefix(t *testing.T) {
+	for _, length := range []int{10, 64, 127, 128, 129, 200, 256, 300} {
+		for _, at := range []int{0, 1, 63, 64, 65, 127, 128, 129, 191, 192, 255, 256, 299} {
+			for _, placed := range []string{"d", "é", "😀"} {
+				if at >= length {
+					continue
+				}
+				text := strings.Repeat("a", at) + placed + strings.Repeat("a", length-at) + "d"
+				index, ascii := indexByteAfterASCII(text, 'd')
+				if want := strings.IndexByte(text, 'd'); index != want {
+					t.Errorf("indexByteAfterASCII(%d a's, %q, …) = %d, want %d", at, placed, index, want)
+				}
+				if ascii > at || !IsASCII(text[:ascii]) {
+					t.Errorf("indexByteAfterASCII(%d a's, %q, …) reports an ASCII prefix of %d bytes", at, placed, ascii)
+				}
+			}
+		}
+	}
+}
+
 func TestCharArraysHoldTheCodeUnits(t *testing.T) {
 	for _, text := range []string{"", "plain", "Hello_éàü_😀_" + loneLeading + "x" + loneTrailing + "\xff\xe2\x82z", strings.Repeat("ü😀a", 30)} {
 		chars := StringToCharArray(text)
