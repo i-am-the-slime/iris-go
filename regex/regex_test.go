@@ -215,7 +215,7 @@ func TestBacktrackingPatternsMatchEachRestOfALongTextAsAFreshString(t *testing.T
 		for _, rest := range rests {
 			got = append(got, searched(Search(rx, rest)))
 		}
-		if unsafe.StringData(lastDecoded.Load().text) != unsafe.StringData(text) {
+		if unsafe.StringData(decodedPair(text)[0].Load().text) != unsafe.StringData(text) {
 			t.Errorf("/%s/ decoded a rest of the text again", rx.source)
 		}
 		for index, rest := range rests {
@@ -223,5 +223,36 @@ func TestBacktrackingPatternsMatchEachRestOfALongTextAsAFreshString(t *testing.T
 				t.Fatalf("search(/%s/, rest %q) = %d, want %d", rx.source, rest[:min(len(rest), 8)], got[index], want)
 			}
 		}
+	}
+}
+
+func TestBacktrackingPatternsMatchTheRestsOfTextsLexedTogetherWithoutDecodingEitherAgain(t *testing.T) {
+	ascii := strings.Repeat("ab-}c ", 100)
+	wide := strings.Repeat("é-}x ", 100) + "€--x"
+	symbol := mustCompile(t, "^(?:-(?!\\})|[^-]+)", "u")
+	var rests []string
+	for _, text := range []string{ascii, wide} {
+		for rest := text; len(rest) > len(text)-60; rest = rest[characterWidth(rest, 0):] {
+			rests = append(rests, rest)
+		}
+	}
+	wanted := map[string]int{}
+	for _, rest := range rests {
+		wanted[rest] = searched(Search(symbol, strings.Clone(rest)))
+	}
+	for _, text := range []string{ascii, wide} {
+		Search(symbol, text)
+	}
+	decodedAscii, decodedWide := decodedPair(ascii)[0].Load(), decodedPair(wide)[0].Load()
+	for _, rest := range rests {
+		if got, want := searched(Search(symbol, rest)), wanted[rest]; got != want {
+			t.Fatalf("search(/%s/, rest %q) = %d, want %d", symbol.source, rest[:8], got, want)
+		}
+	}
+	if decodedPair(ascii)[0].Load() != decodedAscii && decodedPair(ascii)[1].Load() != decodedAscii {
+		t.Errorf("the ASCII text was decoded again")
+	}
+	if decodedPair(wide)[0].Load() != decodedWide && decodedPair(wide)[1].Load() != decodedWide {
+		t.Errorf("the wide text was decoded again")
 	}
 }

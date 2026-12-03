@@ -120,53 +120,136 @@ func isNamedGroup(afterParen string) bool {
 }
 
 // characters is s as regexp2 reads it, one rune per code point or lone
-// surrogate, with the byte offset each starts at, and len(s) after the last.
-func characters(s string) (runes []rune, offsets []int) {
+// surrogate, and where each starts in s.
+func characters(s string) (runes []rune, offsets characterOffsets) {
 	runes = make([]rune, 0, len(s))
-	offsets = make([]int, 0, len(s)+1)
-	for offset := 0; offset < len(s); {
+	for offset := 0; offset < len(s); offset++ {
+		if s[offset] >= utf8.RuneSelf {
+			return wideCharacters(s, offset, runes)
+		}
+		runes = append(runes, rune(s[offset]))
+	}
+	return runes, characterOffsets{}
+}
+
+// wideCharacters is characters(s) for s holding a character beyond ASCII at
+// byte offset wideFrom, after the ASCII runes before it.
+func wideCharacters(s string, wideFrom int, runes []rune) ([]rune, characterOffsets) {
+	starts := make([]int, wideFrom, len(s)+1)
+	for offset := range starts {
+		starts[offset] = offset
+	}
+	for offset := wideFrom; offset < len(s); {
 		r, size := decodeCharacter(s[offset:])
 		runes = append(runes, r)
-		offsets = append(offsets, offset)
+		starts = append(starts, offset)
 		offset += size
 	}
-	return runes, append(offsets, len(s))
+	return runes, characterOffsets{starts: append(starts, len(s))}
+}
+
+// characterOffsets tells where in a string each of its characters starts,
+// and where the string ends after the last. ASCII text, where character i
+// starts at byte i, needs no table of starts.
+type characterOffsets struct {
+	// starts holds the byte offset of each character and len after the
+	// last, counted from shift bytes before the string, in a text the
+	// string ends.
+	starts []int
+	shift  int
+}
+
+// offset is the byte offset of character index, or of the end at the count
+// of characters.
+func (offsets characterOffsets) offset(index int) int {
+	if offsets.starts == nil {
+		return index
+	}
+	return offsets.starts[index] - offsets.shift
+}
+
+// index is the character starting at byte offset, or the first after it, and
+// whether one starts there.
+func (offsets characterOffsets) index(offset int) (int, bool) {
+	if offsets.starts == nil {
+		return offset, true
+	}
+	return slices.BinarySearch(offsets.starts, offset+offsets.shift)
+}
+
+// suffix is the offsets of the characters from index on.
+func (offsets characterOffsets) suffix(index int) characterOffsets {
+	if offsets.starts == nil {
+		return offsets
+	}
+	return characterOffsets{starts: offsets.starts[index:], shift: offsets.starts[index]}
 }
 
 // decodedText is a string with its characters, as characters gives them.
 type decodedText struct {
 	text    string
 	runes   []rune
-	offsets []int
+	offsets characterOffsets
 }
 
-// lastDecoded is the last long string find decoded. A lexer matches its
+// decodedTexts are the long strings find decoded last. A lexer matches its
 // patterns against the rest of one source text over and over, and each rest
 // is a suffix of the text decoded before, so find reads its characters from
-// here instead of decoding the whole rest again for every token.
-var lastDecoded atomic.Pointer[decodedText]
+// here instead of decoding the whole rest again for every token. Every rest of
+// a text ends where the text does, which picks the pair of slots it is looked
+// up in, so that lexers running at the same time on other goroutines keep
+// their texts in other slots instead of each decoding again after another.
+var decodedTexts [decodedPairs][2]atomic.Pointer[decodedText]
+
+const decodedPairs = 32
 
 // decodedAtLeast is how long a string must be for find to remember it.
 const decodedAtLeast = 256
 
-// decodedCharacters is characters(s), with offsets that exceed s's by shift.
-func decodedCharacters(s string) (runes []rune, offsets []int, shift int) {
-	if last := lastDecoded.Load(); last != nil {
-		if skipped, isSuffix := suffixStart(last.text, s); isSuffix {
-			if index, startsCharacter := slices.BinarySearch(last.offsets, skipped); startsCharacter {
-				return last.runes[index:], last.offsets[index:], skipped
-			}
+// decodedCharacters is characters(s).
+func decodedCharacters(s string) ([]rune, characterOffsets) {
+	pair := decodedPair(s)
+	for way := range pair {
+		decoded := pair[way].Load()
+		if decoded == nil {
+			continue
 		}
+		skipped, isSuffix := suffixStart(decoded.text, s)
+		if !isSuffix {
+			continue
+		}
+		index, startsCharacter := decoded.offsets.index(skipped)
+		if !startsCharacter {
+			continue
+		}
+		if way == 1 {
+			remember(pair, decoded)
+		}
+		return decoded.runes[index:], decoded.offsets.suffix(index)
 	}
-	runes, offsets = characters(s)
+	runes, offsets := characters(s)
 	if len(s) >= decodedAtLeast {
-		lastDecoded.Store(&decodedText{text: s, runes: runes, offsets: offsets})
+		remember(pair, &decodedText{text: s, runes: runes, offsets: offsets})
 	}
-	return runes, offsets, 0
+	return runes, offsets
+}
+
+// decodedPair is the pair of slots of the texts that end where s does.
+func decodedPair(s string) *[2]atomic.Pointer[decodedText] {
+	end := uint64(uintptr(unsafe.Pointer(unsafe.StringData(s)))) + uint64(len(s))
+	return &decodedTexts[end*0x9E3779B97F4A7C15>>(64-5)]
+}
+
+// remember puts decoded first in its pair, and the text that was first second.
+func remember(pair *[2]atomic.Pointer[decodedText], decoded *decodedText) {
+	if first := pair[0].Load(); first != decoded {
+		pair[1].Store(first)
+		pair[0].Store(decoded)
+	}
 }
 
 // suffixStart is where s starts in text when s is text's own memory from
-// there to its end. lastDecoded keeps text alive, so no other string can
+// there to its end. decodedTexts keeps text alive, so no other string can
 // occupy that memory.
 func suffixStart(text string, s string) (int, bool) {
 	skipped := len(text) - len(s)
@@ -179,8 +262,8 @@ func suffixStart(text string, s string) (int, bool) {
 // find is the leftmost match that starts at or after byte offset from, which
 // starts a character, in RE2's form.
 func (b *backtracking) find(s string, from int) []int {
-	runes, offsets, shift := decodedCharacters(s)
-	start, _ := slices.BinarySearch(offsets, from+shift)
+	runes, offsets := decodedCharacters(s)
+	start, _ := offsets.index(from)
 	match, err := b.re.FindRunesMatchStartingAt(runes, start)
 	if err != nil {
 		panic("invariant violated: a regex without a match timeout timed out: " + err.Error())
@@ -194,7 +277,7 @@ func (b *backtracking) find(s string, from int) []int {
 			found = append(found, -1, -1)
 			continue
 		}
-		found = append(found, offsets[group.Index]-shift, offsets[group.Index+group.Length]-shift)
+		found = append(found, offsets.offset(group.Index), offsets.offset(group.Index+group.Length))
 	}
 	return found
 }

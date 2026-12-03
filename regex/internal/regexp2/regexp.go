@@ -46,9 +46,9 @@ type Regexp struct {
 
 	code *syntax.Code // compiled program
 
-	// cache of machines for running regexp
-	muRun  *sync.Mutex
-	runner []*runner
+	// cache of machines for running regexp, a sync.Pool so that goroutines
+	// matching one shared regexp at the same time do not wait for each other
+	runners *sync.Pool
 }
 
 // Compile parses a regular expression and returns, if successful,
@@ -76,7 +76,7 @@ func Compile(expr string, opt RegexOptions) (*Regexp, error) {
 		capsize:      code.Capsize,
 		code:         code,
 		MatchTimeout: DefaultMatchTimeout,
-		muRun:        &sync.Mutex{},
+		runners:      &sync.Pool{},
 	}, nil
 }
 
