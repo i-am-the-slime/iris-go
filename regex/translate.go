@@ -3,6 +3,7 @@ package regex
 import (
 	"errors"
 	"regexp"
+	"regexp/syntax"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -105,6 +106,8 @@ func (t *translator) group() error {
 	case t.hasPrefix("?:"):
 		t.position += 2
 		t.out.WriteString("(?:")
+	case t.hasPrefix("?!") && t.skipsNegativeLookaheadThatCannotFail():
+		return nil
 	case t.hasPrefix("?="), t.hasPrefix("?!"), t.hasPrefix("?<="), t.hasPrefix("?<!"):
 		return errLookaround
 	case t.hasPrefix("?<"):
@@ -433,4 +436,114 @@ func isASCIILetter(r rune) bool {
 
 func isDecimalDigit(r rune) bool {
 	return r >= '0' && r <= '9'
+}
+
+// skipsNegativeLookaheadThatCannotFail drops `(?!C)D` down to `D` when C and D
+// each match one character and no character matches both: wherever D matches,
+// C does not, so the lookahead always holds. RE2 then runs the pattern, as for
+// a symbol pattern's `(?!\p{P})\p{S}` (punctuation and symbols are disjoint
+// general categories). The `(` has been read; on success the lookahead is
+// skipped, otherwise nothing has been read past the `(`. Only patterns with
+// the u flag lose the lookahead: without it JavaScript looks at UTF-16 code
+// units, which a translated class does not, and with the i flag it folds case
+// its own way.
+func (t *translator) skipsNegativeLookaheadThatCannotFail() bool {
+	start := t.position
+	if t.unicode && t.caseInsensitive == "" && t.readsNegativeLookaheadThatCannotFail() {
+		return true
+	}
+	t.position = start
+	return false
+}
+
+// readsNegativeLookaheadThatCannotFail reads `?!C)` and reports whether the
+// lookahead can be dropped, peeking at D without reading it.
+func (t *translator) readsNegativeLookaheadThatCannotFail() bool {
+	t.position += len("?!")
+	excluded, ok := t.oneCharacter()
+	if !ok || !t.hasPrefix(")") {
+		return false
+	}
+	t.position++
+	afterLookahead := t.position
+	matched, ok := t.oneCharacter()
+	cannotFail := ok && !t.mayRepeatNone() && disjoint(excluded, matched)
+	t.position = afterLookahead
+	return cannotFail
+}
+
+// oneCharacter reads an atom that matches exactly one character and gives its
+// characters in RE2's form, or reports that the next atom is not one.
+func (t *translator) oneCharacter() (*syntax.Regexp, bool) {
+	if t.atEnd() {
+		return nil, false
+	}
+	var atom string
+	var err error
+	switch r := t.next(); r {
+	case '\\':
+		atom, err = t.escapeOutsideClass()
+	case '[':
+		atom, err = t.class()
+	case '.':
+		atom = notLineTerminator
+		if t.dotAll {
+			atom = `(?s:.)`
+		}
+	case '(', ')', '|', '^', '$', '*', '+', '?', '{', '}', ']':
+		return nil, false
+	default:
+		atom = regexp.QuoteMeta(string(r))
+	}
+	if err != nil {
+		return nil, false
+	}
+	parsed, err := syntax.Parse(atom, syntax.Perl)
+	if err != nil {
+		return nil, false
+	}
+	switch {
+	case parsed.Op == syntax.OpCharClass, parsed.Op == syntax.OpAnyChar, parsed.Op == syntax.OpAnyCharNotNL:
+		return parsed, true
+	case parsed.Op == syntax.OpLiteral && len(parsed.Rune) == 1 && parsed.Flags&syntax.FoldCase == 0:
+		return parsed, true
+	}
+	return nil, false
+}
+
+// mayRepeatNone reports whether the atom just read is repeated in a way that
+// may match it no times, which would let the lookahead apply to whatever
+// follows. `+` matches it at least once, so the lookahead still applies to it.
+func (t *translator) mayRepeatNone() bool {
+	return !t.atEnd() && strings.ContainsRune("*?{", t.peek())
+}
+
+// disjoint reports whether no character matches both one-character atoms.
+func disjoint(left *syntax.Regexp, right *syntax.Regexp) bool {
+	leftRanges, rightRanges := characterRanges(left), characterRanges(right)
+	for l, r := 0, 0; l < len(leftRanges) && r < len(rightRanges); {
+		switch {
+		case leftRanges[l+1] < rightRanges[r]:
+			l += 2
+		case rightRanges[r+1] < leftRanges[l]:
+			r += 2
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// characterRanges lists an atom's characters as sorted inclusive [lo, hi]
+// pairs, as syntax.OpCharClass keeps them.
+func characterRanges(atom *syntax.Regexp) []rune {
+	switch atom.Op {
+	case syntax.OpLiteral:
+		return []rune{atom.Rune[0], atom.Rune[0]}
+	case syntax.OpAnyCharNotNL:
+		return []rune{0, '\n' - 1, '\n' + 1, utf8.MaxRune}
+	case syntax.OpAnyChar:
+		return []rune{0, utf8.MaxRune}
+	}
+	return atom.Rune
 }

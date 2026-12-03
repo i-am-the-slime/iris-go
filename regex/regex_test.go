@@ -256,3 +256,56 @@ func TestBacktrackingPatternsMatchTheRestsOfTextsLexedTogetherWithoutDecodingEit
 		t.Errorf("the wide text was decoded again")
 	}
 }
+
+// backtracked compiles a pattern for regexp2 whether or not RE2 could run it,
+// the engine the pattern would have without the translator's rewrites.
+func backtracked(t *testing.T, source string, flags string) *Regex {
+	t.Helper()
+	engine, err := compileBacktracking(source, flags)
+	if err != nil {
+		t.Fatalf("compileBacktracking(%q, %q): %v", source, flags, err)
+	}
+	return &Regex{source: source, flags: flags, unicode: strings.Contains(flags, "u"), pattern: engine, backtracking: engine, matchesEmpty: true}
+}
+
+func TestANegativeLookaheadNoCharacterAfterItCouldFailIsDroppedSoRE2RunsThePattern(t *testing.T) {
+	inputs := []string{"", "a", "+", "<$>", "€", "!", "¡", "«»", "a+€b", "©®", "÷", "^|~-", "…", "‰", "12.", "٣.", "Ⅻ", "⁒", "→", "∑x", "₿", "🔣", "😀!😀", "•", "_", "*-\\}"}
+	for _, source := range []string{
+		`^(?:(?:[:!#$%&*+./<=>?@\\^|~-]|(?!\p{P})\p{S})+)`,
+		`(?!\p{P})\p{S}`,
+		`(?![a-z])[A-Z0-9]+`,
+		`a(?!b)c`,
+		`(?!\s)\d+?\.`,
+		`(?!\p{L})\p{N}|x`,
+	} {
+		rewritten, kept := mustCompile(t, source, "u"), backtracked(t, source, "u")
+		if rewritten.backtracking != nil {
+			t.Errorf("/%s/u needs backtracking", source)
+		}
+		for _, input := range inputs {
+			if got, want := rewritten.exec(input), kept.exec(input); !reflect.DeepEqual(got, want) {
+				t.Errorf("/%s/u.exec(%q) = %v, want %v", source, input, got, want)
+			}
+		}
+	}
+	for _, kept := range []struct{ source, flags string }{
+		{`(?!\p{P})\p{S}`, ""},
+		{`(?!\p{P})\p{S}`, "ui"},
+		{`(?!\p{Sm})\p{S}`, "u"},
+		{`(?!a)[a-z]`, "u"},
+		{`(?!\p{P})\p{S}*`, "u"},
+		{`(?!\p{P})\p{S}{2}`, "u"},
+		{`(?!\p{P})\p{S}?`, "u"},
+		{`(?!\p{P})(\p{S})`, "u"},
+		{`(?!\p{P})(?!\p{L})\p{S}`, "u"},
+		{`(?!\p{P}\p{P})\p{S}`, "u"},
+		{`(?!\p{P})|\p{S}`, "u"},
+		{`(?!\p{P})\b`, "u"},
+		{`(?!b).`, "u"},
+		{`(?!\})-`, "i"},
+	} {
+		if rx, err := Compile(kept.source, kept.flags); err == nil && rx.backtracking == nil {
+			t.Errorf("/%s/%s dropped a lookahead that can fail", kept.source, kept.flags)
+		}
+	}
+}
