@@ -131,6 +131,29 @@ func CodeUnitLength(s string) int {
 	return int(codeUnitLength(s))
 }
 
+// CodeUnitLengthsEqual is CodeUnitLength(a) == CodeUnitLength(b). A parser
+// tells whether a step consumed input by comparing the length of the rest
+// before and after it, and the rest after is the rest before cut short at a
+// character: two strings ending at one byte of memory are one text's suffixes,
+// so their lengths are equal exactly when they start at one byte, and neither
+// needs counting.
+func CodeUnitLengthsEqual(a string, b string) bool {
+	if len(a) > 0 && len(b) > 0 && endOf(a) == endOf(b) {
+		shorter := a
+		if len(b) < len(a) {
+			shorter = b
+		}
+		if len(a) == len(b) || utf8.RuneStart(shorter[0]) {
+			return len(a) == len(b)
+		}
+	}
+	return codeUnitLength(a) == codeUnitLength(b)
+}
+
+func endOf(s string) unsafe.Pointer {
+	return unsafe.Add(unsafe.Pointer(unsafe.StringData(s)), len(s))
+}
+
 func CodeUnitTake(n int, s string) string {
 	if asciiThroughFirstOrSecond(s, n-1) {
 		return s[:n]

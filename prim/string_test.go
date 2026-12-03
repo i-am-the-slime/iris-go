@@ -465,3 +465,16 @@ func TestSplitAtAByteFindsWhatStringsSplitFinds(t *testing.T) {
 		}
 	}
 }
+
+func TestCodeUnitLengthsEqualTellsARestFromItsSuffixWithoutCounting(t *testing.T) {
+	text := strings.Repeat("ab", 50) + "∀x → 😀 " + strings.Repeat("c", 50)
+	others := []string{"", "z", strings.Repeat("é", 100), strings.Clone(text), text[1:], "∀"}
+	for start := range len(text) + 1 {
+		rest := text[start:]
+		for _, other := range append(others, text[start:], text[min(start+1, len(text)):], text[max(start-1, 0):]) {
+			if got, want := CodeUnitLengthsEqual(rest, other), CodeUnitLength(rest) == CodeUnitLength(other); got != want {
+				t.Fatalf("CodeUnitLengthsEqual(text[%d:], %q) = %v, want %v", start, other, got, want)
+			}
+		}
+	}
+}
