@@ -5,7 +5,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/i-am-the-slime/iris-go/regex/internal/regexp2"
 )
@@ -131,11 +133,54 @@ func characters(s string) (runes []rune, offsets []int) {
 	return runes, append(offsets, len(s))
 }
 
+// decodedText is a string with its characters, as characters gives them.
+type decodedText struct {
+	text    string
+	runes   []rune
+	offsets []int
+}
+
+// lastDecoded is the last long string find decoded. A lexer matches its
+// patterns against the rest of one source text over and over, and each rest
+// is a suffix of the text decoded before, so find reads its characters from
+// here instead of decoding the whole rest again for every token.
+var lastDecoded atomic.Pointer[decodedText]
+
+// decodedAtLeast is how long a string must be for find to remember it.
+const decodedAtLeast = 256
+
+// decodedCharacters is characters(s), with offsets that exceed s's by shift.
+func decodedCharacters(s string) (runes []rune, offsets []int, shift int) {
+	if last := lastDecoded.Load(); last != nil {
+		if skipped, isSuffix := suffixStart(last.text, s); isSuffix {
+			if index, startsCharacter := slices.BinarySearch(last.offsets, skipped); startsCharacter {
+				return last.runes[index:], last.offsets[index:], skipped
+			}
+		}
+	}
+	runes, offsets = characters(s)
+	if len(s) >= decodedAtLeast {
+		lastDecoded.Store(&decodedText{text: s, runes: runes, offsets: offsets})
+	}
+	return runes, offsets, 0
+}
+
+// suffixStart is where s starts in text when s is text's own memory from
+// there to its end. lastDecoded keeps text alive, so no other string can
+// occupy that memory.
+func suffixStart(text string, s string) (int, bool) {
+	skipped := len(text) - len(s)
+	if len(s) == 0 || skipped < 0 {
+		return 0, false
+	}
+	return skipped, unsafe.Add(unsafe.Pointer(unsafe.StringData(text)), skipped) == unsafe.Pointer(unsafe.StringData(s))
+}
+
 // find is the leftmost match that starts at or after byte offset from, which
 // starts a character, in RE2's form.
 func (b *backtracking) find(s string, from int) []int {
-	runes, offsets := characters(s)
-	start, _ := slices.BinarySearch(offsets, from)
+	runes, offsets, shift := decodedCharacters(s)
+	start, _ := slices.BinarySearch(offsets, from+shift)
 	match, err := b.re.FindRunesMatchStartingAt(runes, start)
 	if err != nil {
 		panic("invariant violated: a regex without a match timeout timed out: " + err.Error())
@@ -149,7 +194,7 @@ func (b *backtracking) find(s string, from int) []int {
 			found = append(found, -1, -1)
 			continue
 		}
-		found = append(found, offsets[group.Index], offsets[group.Index+group.Length])
+		found = append(found, offsets[group.Index]-shift, offsets[group.Index+group.Length]-shift)
 	}
 	return found
 }

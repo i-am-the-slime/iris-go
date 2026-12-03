@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unsafe"
 )
 
 // Every expected value below is what node prints for the same JavaScript.
@@ -198,5 +199,29 @@ func TestTestFindsAMatchAnywhereUnlessSticky(t *testing.T) {
 	sticky := mustCompile(t, "[0-9]{3}", "y")
 	if Test(sticky, "ab 123") || !Test(sticky, "123 ab") || sticky.lastIndex != 0 {
 		t.Errorf("/[0-9]{3}/y.test matches only at lastIndex and restores it")
+	}
+}
+
+func TestBacktrackingPatternsMatchEachRestOfALongTextAsAFreshString(t *testing.T) {
+	text := strings.Repeat("é-}x ", 100) + "€--x"
+	symbol := mustCompile(t, "^(?:-(?!\\})|[^-]+)", "u")
+	behind := mustCompile(t, "(?<=-)x|^x", "u")
+	var rests []string
+	for rest := text; rest != ""; rest = rest[characterWidth(rest, 0):] {
+		rests = append(rests, rest)
+	}
+	for _, rx := range []*Regex{symbol, behind} {
+		var got []int
+		for _, rest := range rests {
+			got = append(got, searched(Search(rx, rest)))
+		}
+		if unsafe.StringData(lastDecoded.Load().text) != unsafe.StringData(text) {
+			t.Errorf("/%s/ decoded a rest of the text again", rx.source)
+		}
+		for index, rest := range rests {
+			if want := searched(Search(rx, strings.Clone(rest))); got[index] != want {
+				t.Fatalf("search(/%s/, rest %q) = %d, want %d", rx.source, rest[:min(len(rest), 8)], got[index], want)
+			}
+		}
 	}
 }
