@@ -136,9 +136,12 @@ func CodeUnitLength(s string) int {
 // before and after it, and the rest after is the rest before cut short at a
 // character: two strings ending at one byte of memory are one text's suffixes,
 // so their lengths are equal exactly when they start at one byte, and neither
-// needs counting.
+// needs counting. Only the empty string has no code units.
 func CodeUnitLengthsEqual(a string, b string) bool {
-	if len(a) > 0 && len(b) > 0 && endOf(a) == endOf(b) {
+	if len(a) == 0 || len(b) == 0 {
+		return len(a) == len(b)
+	}
+	if endOf(a) == endOf(b) {
 		shorter := a
 		if len(b) < len(a) {
 			shorter = b
