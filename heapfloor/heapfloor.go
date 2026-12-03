@@ -19,8 +19,8 @@ package heapfloor
 import (
 	"os"
 	"runtime"
-	"runtime/debug"
 	"runtime/metrics"
+	_ "unsafe" // for go:linkname
 )
 
 // floorBytes is the heap size before which the collector does not collect.
@@ -33,7 +33,7 @@ func init() {
 	if pacingChosen() {
 		return
 	}
-	debug.SetGCPercent(percentFor(0))
+	setGCPercent(int32(percentFor(0)))
 	runtime.SetFinalizer(&sentinel{}, retune)
 }
 
@@ -73,6 +73,12 @@ var liveHeap = []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
 // retune paces the next collection by what the last one found alive and waits for the next.
 func retune(found *sentinel) {
 	metrics.Read(liveHeap)
-	debug.SetGCPercent(percentFor(liveHeap[0].Value.Uint64()))
+	setGCPercent(int32(percentFor(liveHeap[0].Value.Uint64())))
 	runtime.SetFinalizer(found, retune)
 }
+
+// setGCPercent is what debug.SetGCPercent calls, which the runtime provides under this name.
+// Importing runtime/debug instead would link reflect into every program.
+//
+//go:linkname setGCPercent runtime/debug.setGCPercent
+func setGCPercent(percent int32) int32
