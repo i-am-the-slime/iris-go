@@ -13,10 +13,10 @@ func TestTheNextCollectionComesAtTheFloorOrAtTwiceTheLiveHeap(t *testing.T) {
 	}{
 		{0, floorBytes},
 		{1 * mebibyte, floorBytes},
-		{8 * mebibyte, floorBytes},
-		{12 * mebibyte, floorBytes},
-		{16 * mebibyte, 32 * mebibyte},
-		{100 * mebibyte, 200 * mebibyte},
+		{32 * mebibyte, floorBytes},
+		{48 * mebibyte, floorBytes},
+		{64 * mebibyte, 128 * mebibyte},
+		{200 * mebibyte, 400 * mebibyte},
 	}
 	for _, c := range cases {
 		percent := uint64(percentFor(c.liveBytes))
@@ -42,7 +42,7 @@ func TestASmallLiveHeapCollectsOncePerFloorOfGarbage(t *testing.T) {
 		kept = &[4]int{}
 	}
 	runtime.ReadMemStats(&after)
-	// Go's default would collect some 30 times.
+	// Go's default would collect some 120 times.
 	if collections := after.NumGC - before.NumGC; collections > 8 {
 		t.Errorf("%d collections for %d MB of garbage", collections, garbageBytes>>20)
 	}

@@ -33,7 +33,7 @@ That document also lists the programs the Go backend rejects.
 ## Garbage collection
 
 PureScript programs make lots of short-lived garbage, and Go's collector would run every few
-megabytes. So a compiled program lets its heap grow to 32 MB before collecting, or to twice what's
+megabytes. So a compiled program lets its heap grow to 128 MB before collecting, or to twice what's
 alive, whichever is more. Programs that keep little alive use a fraction of the CPU, and big ones
 collect exactly like any Go program.
 
