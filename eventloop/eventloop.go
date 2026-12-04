@@ -87,6 +87,16 @@ func Received() {
 	}
 }
 
+// HeldHere is whether the calling goroutine holds the global lock, as code
+// that may run either on a fiber or on a goroutine of its own (a Go.IO
+// thread) needs to know before it touches what the lock protects. Without
+// Aff nothing needs the lock, and it is true. Where the holder is not tracked
+// (see tracksHolder) it is true as well: there, such code must run holding
+// the lock.
+func HeldHere() bool {
+	return !serialized || !tracksHolder || holder.Load() == goroutine()
+}
+
 // Unlocked runs a call that blocks for as long as it takes (it waits for a
 // process, the network, standard input, a timer or a channel) without the
 // global lock, so Aff fibers run while it waits, and takes the lock back

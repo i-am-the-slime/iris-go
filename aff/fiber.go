@@ -95,11 +95,29 @@ func (f *fiber) checkInterrupt() {
 
 // start runs a fiber's first steps now, on a goroutine of its own, and
 // returns when it first blocks or finishes: the synchronous call of forkAff
-// and launchAff in JavaScript.
+// and launchAff in JavaScript. A goroutine that does not hold the global
+// lock, such as a Go.IO thread's, takes it for the start and lets go of it
+// afterwards.
 func (f *fiber) start() {
 	if f.started {
 		return
 	}
+	if !eventloop.HeldHere() {
+		f.startWithoutTheLock()
+		return
+	}
+	f.startHoldingTheLock()
+}
+
+func (f *fiber) startWithoutTheLock() {
+	eventloop.Activate()
+	eventloop.Acquire()
+	f.startHoldingTheLock()
+	eventloop.Release()
+	eventloop.Deactivate()
+}
+
+func (f *fiber) startHoldingTheLock() {
 	self := current
 	f.started = true
 	back := make(chan struct{})

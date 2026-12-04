@@ -490,6 +490,18 @@ func expect(t *testing.T, got *trace, want string) {
 
 // launch runs an action as a new fiber, as Effect.Aff.launchAff does.
 func launch[A any](action func() A) *Fiber {
+	claimTheTestsLock()
+	return launchFromAnyGoroutine(action)
+}
+
+// claimTheTestsLock makes the calling goroutine the holder of the global lock: TestMain's goroutine
+// took it at init, and the tests, which run on goroutines of their own, act on its behalf.
+func claimTheTestsLock() {
+	eventloop.Received()
+}
+
+// launchFromAnyGoroutine is Effect.Aff.launchAff, from a goroutine that holds the global lock or not.
+func launchFromAnyGoroutine[A any](action func() A) *Fiber {
 	f := NewFiber(action)
 	_, _, _, _, run := fields[A](f)
 	run()

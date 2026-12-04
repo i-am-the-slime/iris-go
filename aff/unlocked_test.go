@@ -137,3 +137,18 @@ func TestABlockingCallOnAGoroutineWithoutTheLockLeavesTheHoldersLockAlone(t *tes
 		t.Fatal("a turn ran while another held the lock")
 	}
 }
+
+func TestOnlyTheGoroutineThatHoldsTheLockHoldsItHere(t *testing.T) {
+	var onAThread, inATurn, inAFiber bool
+	onGoroutinesTakingTurns(func() {
+		onAThread = eventloop.HeldHere()
+		eventloop.Turn(func() { inATurn = eventloop.HeldHere() })
+		launchFromAnyGoroutine(func() struct{} {
+			inAFiber = eventloop.HeldHere()
+			return struct{}{}
+		})
+	})
+	if onAThread || !inATurn || !inAFiber {
+		t.Fatalf("held on a thread %v, in a turn %v, in a fiber %v", onAThread, inATurn, inAFiber)
+	}
+}

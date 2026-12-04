@@ -187,3 +187,51 @@ func onGoroutinesTakingTurns(body func()) {
 	})
 	eventloop.Await()
 }
+
+// Go.IO threads launch fibers without the global lock, as an HTTP handler's liftEffect
+// (launchAff_ …) does: each launch takes the lock for the fiber's first steps, so fibers never
+// overlap with each other or with turns, and the program waits for the ones that suspended.
+func TestFibersLaunchedFromGoroutinesWithoutTheLockNeverOverlap(t *testing.T) {
+	const goroutines, launchesEach = 16, 200
+	count := 0
+	occupied := false
+	step := func() {
+		if occupied {
+			panic("two goroutines run PureScript code at once")
+		}
+		occupied = true
+		count++
+		runtime.Gosched()
+		occupied = false
+	}
+	onGoroutinesTakingTurns(func() {
+		var threads sync.WaitGroup
+		for g := range goroutines {
+			threads.Go(func() {
+				for n := range launchesEach {
+					launchFromAnyGoroutine(func() struct{} {
+						step()
+						if (g+n)%3 == 0 {
+							sleepThen(0, 1)
+							step()
+						}
+						return struct{}{}
+					})
+					eventloop.Turn(step)
+				}
+			})
+		}
+		threads.Wait()
+	})
+	suspended := 0
+	for g := range goroutines {
+		for n := range launchesEach {
+			if (g+n)%3 == 0 {
+				suspended++
+			}
+		}
+	}
+	if want := goroutines*launchesEach*2 + suspended; count != want {
+		t.Fatalf("ran %d steps, want %d: Await returned before every fiber finished", count, want)
+	}
+}
