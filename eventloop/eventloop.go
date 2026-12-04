@@ -129,6 +129,7 @@ var idle = struct {
 
 func init() {
 	active.Store(1)
+	busy.Store(1)
 	idle.cond.L = &idle.Mutex
 }
 
@@ -145,6 +146,61 @@ func Deactivate() {
 		idle.Lock()
 		idle.cond.Broadcast()
 		idle.Unlock()
+	}
+}
+
+// busy counts the goroutines that run or wait to run the PureScript code of
+// the program's `main` or of an Aff fiber: not a fiber that waits for a
+// step to complete (a delay, a callback, a join, an AVar) or for a blocking
+// call (see Unlocked), nor a pending event. It is what JavaScript drains
+// before a `setTimeout` callback runs. The program's `main` starts as one.
+var busy atomic.Int64
+
+// whenIdle holds the callbacks waiting for busy to reach zero.
+var whenIdle struct {
+	sync.Mutex
+	queue []func()
+}
+
+// Busy counts one more goroutine that runs or waits to run the code of
+// `main` or of a fiber. A goroutine that wakes a fiber counts it before it
+// lets it go on, so the count never reaches zero while one fiber's step
+// makes another runnable.
+func Busy() {
+	busy.Add(1)
+}
+
+// Idle retires what Busy counted; once nothing is left, the callbacks
+// WhenIdle holds are scheduled with Later.
+func Idle() {
+	if busy.Add(-1) == 0 {
+		scheduleWhenIdle()
+	}
+}
+
+// WhenIdle runs a callback holding the global lock once no goroutine runs or
+// waits to run the code of `main` or of a fiber, so after every fiber that
+// is runnable now, and every fiber those wake in turn, has gone as far as it
+// can: as `setTimeout(callback, 0)` runs only once Aff's scheduler has
+// drained. Until it ran, the program keeps running.
+func WhenIdle(callback func()) {
+	Activate()
+	whenIdle.Lock()
+	whenIdle.queue = append(whenIdle.queue, callback)
+	whenIdle.Unlock()
+	if busy.Load() == 0 {
+		scheduleWhenIdle()
+	}
+}
+
+func scheduleWhenIdle() {
+	whenIdle.Lock()
+	callbacks := whenIdle.queue
+	whenIdle.queue = nil
+	whenIdle.Unlock()
+	for _, callback := range callbacks {
+		Later(callback)
+		Deactivate()
 	}
 }
 
@@ -178,6 +234,7 @@ func Turn(callback func()) {
 // global lock again when it returns.
 func Await() {
 	Release()
+	Idle()
 	Deactivate()
 	idle.Lock()
 	for active.Load() != 0 {
@@ -185,6 +242,7 @@ func Await() {
 	}
 	idle.Unlock()
 	Activate()
+	Busy()
 	Acquire()
 }
 

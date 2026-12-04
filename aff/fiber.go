@@ -19,12 +19,18 @@ func init() {
 // fiber the running one again.
 func letGoForCall() (takeBack func()) {
 	f := current
+	if f != nil {
+		eventloop.Idle()
+	}
 	if f != nil && f.lender != nil {
 		f.letGo()
 	} else {
 		eventloop.Release()
 	}
 	return func() {
+		if f != nil {
+			eventloop.Busy()
+		}
 		eventloop.Acquire()
 		current = f
 	}
@@ -65,6 +71,10 @@ type fiber struct {
 	lender chan struct{}
 	// supervisor collects the fibers this fiber forks, for `supervise`.
 	supervisor *supervisor
+	// unreported is whether the fiber failed with nobody to observe the
+	// failure, which crashes the program unless a join or a kill observes
+	// it before every fiber has gone as far as it can.
+	unreported bool
 }
 
 func newFiber[A any](action func() A, sup *supervisor) *fiber {
@@ -95,6 +105,7 @@ func (f *fiber) start() {
 	back := make(chan struct{})
 	f.lender = back
 	eventloop.Activate()
+	eventloop.Busy()
 	go f.main()
 	<-back
 	eventloop.Received()
@@ -106,6 +117,7 @@ func (f *fiber) main() {
 	result := f.runBody()
 	f.finish(result)
 	eventloop.Deactivate()
+	eventloop.Idle()
 	f.letGo()
 }
 
@@ -143,26 +155,53 @@ func (f *fiber) letGo() {
 }
 
 // finish records the result and runs the completion handlers in
-// registration order; an unhandled failure crashes the program like an
-// uncaught JS exception, unless some joiner observes it.
+// registration order. A failure no joiner observes crashes the program like
+// an uncaught JS exception, which `setTimeout` throws once Aff's scheduler
+// has drained: once every fiber has gone as far as it can, unless a join or
+// a kill observed it by then. A kill counts because which runnable fiber
+// goes next is up to Go's scheduler: a parallel branch can fail (its sibling
+// failed and killed the AVar it puts into) before the fiber that would have
+// killed it in JavaScript gets to, as yoga-om's ParOm does.
 func (f *fiber) finish(result outcome) {
 	f.done = true
 	f.result = result
-	if f.supervisor != nil {
-		f.supervisor.remove(f)
-	}
-	rethrow := true
 	joiners := f.joiners
 	f.joiners = nil
+	rethrow := true
 	for _, joiner := range joiners {
-		if joiner.removed {
-			continue
-		}
-		rethrow = rethrow && joiner.rethrow
-		joiner.handler(result)
+		rethrow = rethrow && (joiner.removed || joiner.rethrow)
 	}
-	if result.failure != nil && rethrow && f.interrupt == nil {
-		eventloop.ThrowLater(*result.failure)
+	f.unreported = result.failure != nil && rethrow && f.interrupt == nil
+	if f.unreported {
+		eventloop.WhenIdle(f.report)
+	} else if f.supervisor != nil {
+		f.supervisor.remove(f)
+	}
+	for _, joiner := range joiners {
+		if !joiner.removed {
+			joiner.handler(result)
+		}
+	}
+}
+
+// report crashes the program with the fiber's failure, unless something
+// observed it since the fiber finished.
+func (f *fiber) report() {
+	if f.unreported {
+		f.observe()
+		panic(*f.result.failure)
+	}
+}
+
+// observe marks a finished fiber's failure as seen, so it does not crash
+// the program; the fiber's supervisor forgets it only now, so that the kills
+// of `supervise` still find it.
+func (f *fiber) observe() {
+	if f.unreported {
+		f.unreported = false
+		if f.supervisor != nil {
+			f.supervisor.remove(f)
+		}
 	}
 }
 
@@ -170,6 +209,9 @@ func (f *fiber) finish(result outcome) {
 // finished fiber. It returns the handler's removal.
 func (f *fiber) onComplete(handler func(outcome), rethrow bool) func() {
 	if f.done {
+		if !rethrow {
+			f.observe()
+		}
 		handler(f.result)
 		return func() {}
 	}
@@ -178,9 +220,11 @@ func (f *fiber) onComplete(handler func(outcome), rethrow bool) func() {
 	return func() { entry.removed = true }
 }
 
-// kill interrupts the fiber; `done` runs once it has finished unwinding.
+// kill interrupts the fiber; `done` runs once it has finished unwinding. A
+// kill observes the failure of a fiber that already finished.
 func (f *fiber) kill(failure exception.Error, done func()) func() {
 	if f.done {
+		f.observe()
 		done()
 		return func() {}
 	}
@@ -243,6 +287,7 @@ func (op *asyncOp) settle(state opState, result any) {
 		if !op.keepAlive {
 			eventloop.Activate()
 		}
+		eventloop.Busy()
 		close(op.wake)
 	}
 }
@@ -291,6 +336,7 @@ func (f *fiber) block(op *asyncOp) {
 	if !op.keepAlive {
 		eventloop.Deactivate()
 	}
+	eventloop.Idle()
 	f.letGo()
 	<-op.wake
 	eventloop.Acquire()
@@ -301,6 +347,7 @@ func (f *fiber) block(op *asyncOp) {
 // unwound.
 func (f *fiber) killAndWait(target *fiber, failure exception.Error) {
 	if target.done {
+		target.observe()
 		return
 	}
 	op := &asyncOp{}

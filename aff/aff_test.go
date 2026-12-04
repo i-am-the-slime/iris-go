@@ -446,6 +446,13 @@ func TestAnUncaughtFiberFailureIsAGoPanicOnALaterTurn(t *testing.T) {
 }
 
 func TestMain(m *testing.M) {
+	if os.Getenv("AFF_OBSERVED_FAILURES") != "" {
+		for range 300 {
+			aBranchFailsWhileItsSiblingsFailureIsCaught()
+		}
+		aFailureIsJoinedAfterTheFiberFinished()
+		os.Exit(0)
+	}
 	if os.Getenv("AFF_UNCAUGHT") != "" {
 		launch(func() struct{} { panic(exception.Error{Message: "boom"}) })
 		os.Stdout.WriteString("after launch\n")
@@ -583,4 +590,63 @@ func bracket(log *trace, use func(int) struct{}) struct{} {
 		func(e exception.Error) func(int) { return release("failed " + e.Message) },
 		func(e exception.Error) func(int) { return release("killed " + e.Message) },
 		use)
+}
+
+func TestAFailureThatAKillOrALaterJoinObservesDoesNotCrashTheProgram(t *testing.T) {
+	command := exec.Command(os.Args[0], "-test.run=^$")
+	command.Env = append(os.Environ(), "AFF_OBSERVED_FAILURES=1")
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v:\n%s", err, output)
+	}
+	if want := strings.Repeat("caught sibling failed,branch killed\n", 300) + "joined late\n"; string(output) != want {
+		t.Fatalf("output %q", output)
+	}
+}
+
+// aBranchFailsWhileItsSiblingsFailureIsCaught runs the race of yoga-om's ParOm:
+// a branch fails because its sibling failed, which Go's scheduler may let it
+// do before or after the catcher of the sibling's failure kills it.
+func aBranchFailsWhileItsSiblingsFailureIsCaught() {
+	log := &trace{}
+	var branch *Fiber
+	launch(func() struct{} {
+		parallelPart := NewFiber(func() int {
+			var resumeBranch func(outcome)
+			ForkFiber(true, func() struct{} {
+				resolvedAtOnce(0)
+				resumeBranch(outcome{value: 0})
+				return struct{}{}
+			})
+			branch = ForkFiber(true, func() struct{} {
+				makeAff(func(k func(outcome)) { resumeBranch = k })
+				panic(exception.Error{Message: "the sibling killed what the branch needs"})
+			})
+			panic(exception.Error{Message: "sibling failed"})
+		})
+		return direct.CatchError(func() struct{} {
+			join(parallelPart)
+			return struct{}{}
+		}, func(e exception.Error) struct{} {
+			log.add("caught " + e.Message)
+			kill(branch, e, func() { log.add("branch killed") })
+			return struct{}{}
+		})
+	})
+	eventloop.Await()
+	os.Stdout.WriteString(log.String() + "\n")
+}
+
+func aFailureIsJoinedAfterTheFiberFinished() {
+	failed := launch(func() int { panic(exception.Error{Message: "joined late"}) })
+	launch(func() struct{} {
+		return direct.CatchError(func() struct{} {
+			join(failed)
+			return struct{}{}
+		}, func(e exception.Error) struct{} {
+			os.Stdout.WriteString(e.Message + "\n")
+			return struct{}{}
+		})
+	})
+	eventloop.Await()
 }

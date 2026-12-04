@@ -14,7 +14,10 @@
 // callback, a join for the fiber's end. Starting a fiber lends it the lock
 // until it first blocks, as forkAff and launchAff run the fiber
 // synchronously in JavaScript; after that, which runnable fiber goes next is
-// up to Go's scheduler. A `ParAff a` has the same representation as `Aff a`
+// up to Go's scheduler. So a fiber's failure that no join observes crashes
+// the program only once every fiber has gone as far as it can, and not when
+// a kill observed it by then, as a killed parallel branch's failure must not
+// (see finish). A `ParAff a` has the same representation as `Aff a`
 // (`parallel` is unsafeCoerce): its combinators run their operands as child
 // fibers.
 package aff

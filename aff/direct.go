@@ -318,9 +318,11 @@ func RunHere[A any](action func() A) A {
 	f.started = true
 	f.joiners = []*completion{{handler: func(outcome) {}}}
 	eventloop.Activate()
+	eventloop.Busy()
 	eventloop.Acquire()
 	result := f.runBody()
 	f.finish(result)
+	eventloop.Idle()
 	eventloop.Release()
 	eventloop.Deactivate()
 	if result.failure != nil {
