@@ -4,6 +4,7 @@ import Prelude
 
 import Data.Either (Either(..))
 import Data.Foldable (for_)
+import Data.Traversable (for)
 import Data.Maybe (Maybe(..))
 import Effect (Effect)
 import Effect.AVar as EffectAVar
@@ -43,16 +44,9 @@ main = do
   _ <- EffectAVar.put 5 direct \result -> log ("put after kill " <> show (either' (map (const 0) result)))
   launchAff_ do
     box <- AVar.empty
-    consumer <- forkAff do
-      for_ [ 1, 2, 3 ] \index -> do
-        value <- AVar.take box
-        say ("consumer " <> show index <> " got " <> value)
-      pure "consumer done"
-    for_ [ "a", "b", "c" ] \value -> do
-      say ("producer puts " <> value)
-      AVar.put value box
-      say ("producer put " <> value)
-    say =<< joinFiber consumer
+    consumer <- forkAff (for [ 1, 2, 3 ] \_ -> AVar.take box)
+    for_ [ "a", "b", "c" ] \value -> AVar.put value box
+    say <<< ("consumer got " <> _) <<< show =<< joinFiber consumer
     lock <- AVar.new unit
     let
       worker name pause = forkAff do
