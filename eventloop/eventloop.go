@@ -288,12 +288,22 @@ func Await() {
 }
 
 // Later runs a callback on a later turn of the event loop, as JavaScript's
-// `setTimeout(callback, 0)`; until then the program keeps running.
+// `setTimeout(callback, 0)`; until then the program keeps running. Only the
+// baton holder calls it. The callback lines up for the baton right away, so
+// callbacks run in the order they were scheduled. Inside a drain it lines up
+// behind the drain, with the goroutines postponed to later turns: the drain
+// is one synchronous turn in JavaScript, and its drainer (the rest of `main`,
+// say) runs before any timer fires.
 func Later(callback func()) {
-	hold()
+	wake := NewWake()
+	loop.mu.Lock()
+	if loop.drainer != nil {
+		loop.postponed = append(loop.postponed, wake)
+		loop.mu.Unlock()
+	} else {
+		scheduleLocked(wake)
+	}
 	go func() {
-		wake := NewWake()
-		settle(wake)
 		<-wake
 		loop.mu.Lock()
 		draining = loop.drainer != nil
