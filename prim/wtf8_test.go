@@ -172,39 +172,6 @@ func TestSumCodePointsAddsWhatDecodeRuneReads(t *testing.T) {
 	}
 }
 
-func TestSumJoinedCodePointsAddsWhatTheJoinHolds(t *testing.T) {
-	joins := [][]string{{}, {"ab", "ab"}, {"", "é😀", "z"}, {"a" + loneLeading, loneTrailing + "b"}, {loneTrailing, "x"}}
-	for _, parts := range joins {
-		if got, want := SumJoinedCodePoints(parts, 4), SumCodePoints(Concat(parts...), 4); got != want {
-			t.Errorf("SumJoinedCodePoints(%q) = %d, want %d", parts, got, want)
-		}
-	}
-}
-
-func TestSumCodePointPrefixAddsWhatTheTakenPrefixHolds(t *testing.T) {
-	texts := []string{"", "abc", strings.Repeat("a😀é", 20), "plain ascii that runs on for a while" + loneLeading + "\xff\xc3é", strings.Repeat("x", 40)}
-	for _, text := range texts {
-		for _, count := range []int{-1, 0, 1, 2, 7, 8, 9, 16, 17, 33, 1000} {
-			taken := text
-			points := 0
-			for offset := range Characters(text) {
-				if points == count {
-					taken = text[:offset]
-					break
-				}
-				points++
-			}
-			if count <= 0 {
-				taken = ""
-			}
-			want := SumCodePoints(taken, 2)
-			if got := SumCodePointPrefix(count, text, 2); got != want {
-				t.Errorf("SumCodePointPrefix(%d, %q) = %d, want %d", count, text, got, want)
-			}
-		}
-	}
-}
-
 func TestTheStringOfAnASCIICharacterHoldsItAloneWithoutAllocating(t *testing.T) {
 	for code := rune(0); code < 0x80; code++ {
 		if got := RuneString(code); got != string(code) || len(got) != 1 {

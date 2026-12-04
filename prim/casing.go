@@ -1,7 +1,6 @@
 package prim
 
 import (
-	"math/bits"
 	"unicode"
 	"unicode/utf8"
 	"unsafe"
@@ -237,52 +236,4 @@ var upperSpecialCasing = map[rune]string{
 	0xfb15: "\u0544\u053b",
 	0xfb16: "\u054e\u0546",
 	0xfb17: "\u0544\u053d",
-}
-
-// SumLoweredCodePoints is SumCodePoints(StringToLower(s), initial) without
-// building the lowercased text where s is ASCII: each capital adds 32 more.
-func SumLoweredCodePoints(s string, initial int) int {
-	if total, ascii := sumCaseMapped(s, 'A', 'Z', 32, initial); ascii {
-		return total
-	}
-	return SumCodePoints(StringToLower(s), initial)
-}
-
-// SumUpperedCodePoints is SumCodePoints(StringToUpper(s), initial) without
-// building the uppercased text where s is ASCII: each small letter adds 32 less.
-func SumUpperedCodePoints(s string, initial int) int {
-	if total, ascii := sumCaseMapped(s, 'a', 'z', -32, initial); ascii {
-		return total
-	}
-	return SumCodePoints(StringToUpper(s), initial)
-}
-
-// sumCaseMapped adds up the bytes of ASCII text, each letter from first to
-// last shifted by shift, as many as it can in vector registers, then eight at
-// a time, and reports false at the first byte beyond ASCII.
-func sumCaseMapped(s string, first byte, last byte, shift int, initial int) (int, bool) {
-	const ones, highBits = 0x0101010101010101, 0x8080808080808080
-	atFirst := ones * uint64(0x80-first)
-	afterLast := ones * uint64(0x80-last-1)
-	total, offset := caseMappedASCIIPrefixSum(s, first, last, shift)
-	total += initial
-	for ; offset+8 <= len(s); offset += 8 {
-		word := eightBytes(s, offset)
-		if !allAscii(word) {
-			return 0, false
-		}
-		letters := (word + atFirst) &^ (word + afterLast) & highBits
-		total += asciiByteSum(word) + shift*bits.OnesCount64(letters)
-	}
-	for ; offset < len(s); offset++ {
-		c := s[offset]
-		if c >= utf8.RuneSelf {
-			return 0, false
-		}
-		total += int(c)
-		if first <= c && c <= last {
-			total += shift
-		}
-	}
-	return total, true
 }

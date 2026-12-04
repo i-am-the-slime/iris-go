@@ -10,7 +10,6 @@ import (
 	"math/bits"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 	"unsafe"
 )
 
@@ -203,15 +202,6 @@ func ShowInt(n int) string {
 	return strconv.Itoa(n)
 }
 
-// decimalLength is the number of decimal digits of a non-negative int.
-func decimalLength(n int) int {
-	length := 1
-	for ; n >= 10; n /= 10 {
-		length++
-	}
-	return length
-}
-
 // ShowIntLength is the length of ShowInt(n) without building the string.
 func ShowIntLength(n int) int {
 	var buffer [20]byte
@@ -256,95 +246,6 @@ func AppendShowString(b []byte, s string) []byte {
 	b = append(b, s[start:]...)
 	return append(b, '"')
 }
-
-// SumShownCodePoints is SumCodePoints(ShowString(s), initial) without building
-// the shown text where s is ASCII: the quotes, and each byte or its escape.
-// Eight bytes at a time with nothing to escape, a byte below 0x20 gains a
-// borrow when 0x20 is taken from it, and a quote, backslash or DEL is a zero
-// byte of the word XORed with it; a borrow marks only bytes from the first
-// such on. A word with one is looked up a byte at a time, and the bytes are
-// walked one by one only where one is a decimal escape.
-func SumShownCodePoints(s string, initial int) int {
-	const ones, highBits = 0x0101010101010101, 0x8080808080808080
-	zeroAt := func(word uint64) uint64 {
-		return (word - ones) &^ word & highBits
-	}
-	total := initial + 2*'"'
-	offset := 0
-	for ; offset+8 <= len(s); offset += 8 {
-		word := eightBytes(s, offset)
-		escaped := zeroAt(word^ones*'"') | zeroAt(word^ones*'\\') | zeroAt(word^ones*0x7F) |
-			(word-ones*0x20)&^word&highBits
-		if !allAscii(word) {
-			return SumCodePoints(ShowString(s), initial)
-		}
-		if escaped == 0 {
-			total += asciiByteSum(word)
-			continue
-		}
-		if shown, plain := shownWord(word); plain {
-			total += shown
-			continue
-		}
-		for at := offset; at < offset+8; at++ {
-			total += shownASCII(s, at)
-		}
-	}
-	for ; offset < len(s); offset++ {
-		if s[offset] >= utf8.RuneSelf {
-			return SumCodePoints(ShowString(s), initial)
-		}
-		total += shownASCII(s, offset)
-	}
-	return total
-}
-
-// shownASCII adds up the code points ShowString writes for the ASCII byte at
-// offset: the byte, or its escape, and `\&` after a decimal escape that a
-// digit follows.
-func shownASCII(s string, offset int) int {
-	shown := shownSums[s[offset]]
-	total := int(shown &^ decimalEscape)
-	if next := offset + 1; shown&decimalEscape != 0 && next < len(s) && s[next] >= '0' && s[next] <= '9' {
-		total += '\\' + '&'
-	}
-	return total
-}
-
-// shownWord adds up the code points ShowString writes for the eight ASCII
-// bytes of word, each looked up at once, unless one is a decimal escape, whose
-// sum depends on the byte after it.
-func shownWord(word uint64) (int, bool) {
-	first, second := shownSums[word&0x7F], shownSums[word>>8&0x7F]
-	third, fourth := shownSums[word>>16&0x7F], shownSums[word>>24&0x7F]
-	fifth, sixth := shownSums[word>>32&0x7F], shownSums[word>>40&0x7F]
-	seventh, eighth := shownSums[word>>48&0x7F], shownSums[word>>56&0x7F]
-	if (first|second|third|fourth|fifth|sixth|seventh|eighth)&decimalEscape != 0 {
-		return 0, false
-	}
-	return int(first+second+third+fourth) + int(fifth+sixth+seventh+eighth), true
-}
-
-// shownSums holds, for each ASCII byte, the sum of the code points ShowString
-// writes for it, with decimalEscape set where that is a decimal escape.
-var shownSums = func() (sums [utf8.RuneSelf]uint16) {
-	for c := range utf8.RuneSelf {
-		var buffer [8]byte
-		shown, decimal := appendEscaped(buffer[:0], byte(c), '"')
-		if c >= 0x20 && c != 0x7F && c != '"' && c != '\\' {
-			shown, decimal = []byte{byte(c)}, false
-		}
-		for _, b := range shown {
-			sums[c] += uint16(b)
-		}
-		if decimal {
-			sums[c] |= decimalEscape
-		}
-	}
-	return sums
-}()
-
-const decimalEscape = 1 << 15
 
 // appendEscaped appends the escape Data.Show writes for c, a quote, a backslash
 // or a control character: a named escape, or else a decimal one, which it
@@ -529,26 +430,6 @@ func StringContains(pattern string, value string) bool {
 func ShowNumber(n float64) string {
 	var buffer [numberBufferSize + 2]byte
 	return string(AppendShowNumber(buffer[:0], n))
-}
-
-// ShowNumberLength is the length of ShowNumber(n), which is ASCII, without
-// building the string.
-func ShowNumberLength(n float64) int {
-	magnitude := math.Abs(n)
-	if magnitude < shortFractionBound && isShortFraction(magnitude) {
-		sign := 0
-		if n < 0 {
-			sign = 1
-		}
-		whole := math.Trunc(magnitude)
-		if whole == magnitude {
-			return sign + decimalLength(int(whole)) + len(".0")
-		}
-		_, places := shortFraction(magnitude - whole)
-		return sign + decimalLength(int(whole)) + len(".") + places
-	}
-	var buffer [numberBufferSize + 2]byte
-	return len(AppendShowNumber(buffer[:0], n))
 }
 
 // AppendShowNumber appends ShowNumber(n) to b.

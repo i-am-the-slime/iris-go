@@ -106,20 +106,3 @@ func TestShortFractionsShowAsTheirShortestDigits(t *testing.T) {
 	}
 }
 
-func TestShowNumberLengthIsTheLengthOfShowNumber(t *testing.T) {
-	numbers := []float64{0, math.Copysign(0, -1), 1, -1, 42, 99999, 99999.5, 100000.25, 0.5, -0.75,
-		1.0 / 1024, 12345.125, 0.1, 1e21, 1e-7, math.NaN(), math.Inf(1), math.Inf(-1), 1 << 53}
-	for numerator := 1; numerator < fractionScale; numerator += 3 {
-		numbers = append(numbers, 77+float64(numerator)/fractionScale)
-	}
-	for _, n := range numbers {
-		if got, want := ShowNumberLength(n), len(ShowNumber(n)); got != want {
-			t.Errorf("ShowNumberLength(%v) = %d, want %d", n, got, want)
-		}
-	}
-	for _, n := range []int{0, 7, -7, 10, -1000, math.MaxInt, math.MinInt} {
-		if got, want := ShowIntLength(n), len(ShowInt(n)); got != want {
-			t.Errorf("ShowIntLength(%d) = %d, want %d", n, got, want)
-		}
-	}
-}

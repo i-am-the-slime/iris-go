@@ -458,39 +458,6 @@ func BufferString(b []byte) string {
 	return unsafe.String(unsafe.SliceData(b), len(b))
 }
 
-// SumJoinedCodePoints is SumCodePoints(Concat(parts...), initial) without
-// joining the parts, which add up apart unless a lone trailing surrogate
-// starts one, which may join a leading one the part before ends in.
-func SumJoinedCodePoints(parts []string, initial int) int {
-	total := initial
-	for _, part := range parts {
-		if startsWithTrailingSurrogate(part) {
-			return SumCodePoints(Concat(parts...), initial)
-		}
-		if len(part) < 8 {
-			short, high := total, byte(0)
-			for at := 0; at < len(part); at++ {
-				high |= part[at]
-				short += int(part[at])
-			}
-			if high < utf8.RuneSelf {
-				total = short
-				continue
-			}
-		}
-		total = SumCodePoints(part, total)
-	}
-	return total
-}
-
-// SumCodePointPrefix is SumCodePoints of the first count code points of s,
-// what Data.String.CodePoints.take keeps, without taking them: the prefix
-// take replaces each invalid byte of with U+FFFD, which is how DecodeRune
-// reads it.
-func SumCodePointPrefix(count int, s string, initial int) int {
-	return sumCodePointPrefix(count, s, initial)
-}
-
 // asciiCharacters holds every ASCII character at the position of its code.
 var asciiCharacters = func() string {
 	characters := make([]byte, utf8.RuneSelf)

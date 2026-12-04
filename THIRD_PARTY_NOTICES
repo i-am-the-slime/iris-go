@@ -4,9 +4,6 @@ Third-party notices
 Parts of this module are derived from gopurs
 (https://github.com/0x000000000000000000001/gopurs), under the MIT License below.
 
-- array/sieve.go: SieveIndivisibleRange and primesUpTo follow the stride marking of
-  gopurs's fused range sieve (src/Gopurs/LinearList.purs, emitFusedRangeFoldWorker):
-  odd composites only, from each prime's square, in a stack buffer for small ranges.
 - array/sum_arm64.s: sumIntsAsm, adapted from sumInt32Asm in gopurs's runtime/simd_arm64.s,
   summing 64-bit instead of 32-bit lanes.
 - array/ordered_arm64.s: anyRiseAsm and anyFallAsm, adapted from isNonIncreasingInt32Asm in
@@ -30,8 +27,6 @@ Parts of this module are derived from gopurs
   hashing its keys again, after gopurs's ObjectTable in runtime/runtime.go.
 - prim/scan_simd.go: indexByteAfterASCII looks for a byte and checks the text before it for
   ASCII in the same reads, as indexByteASCIIAsm in gopurs's runtime/simd_arm64.s does.
-- prim/prim.go: shownWord looks up what each byte of a word adds to a shown string's code points
-  in a table, after SumShowStringASCII in gopurs's runtime/runtime.go.
 
 gopurs license
 --------------
