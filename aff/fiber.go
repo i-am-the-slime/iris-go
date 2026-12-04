@@ -9,6 +9,25 @@ import (
 
 func init() {
 	eventloop.SerializeTurns()
+	eventloop.LetGoForCallsWith(letGoForCall)
+}
+
+// letGoForCall lets go of the global lock around a blocking call
+// (eventloop.Unlocked) as a fiber does when it blocks: a fiber still on its
+// starter's lent lock hands it back, so the starter goes on as it would at
+// the fiber's first asynchronous step. Taking the lock back makes the caller's
+// fiber the running one again.
+func letGoForCall() (takeBack func()) {
+	f := current
+	if f != nil && f.lender != nil {
+		f.letGo()
+	} else {
+		eventloop.Release()
+	}
+	return func() {
+		eventloop.Acquire()
+		current = f
+	}
 }
 
 // killSignal unwinds an interrupted fiber. It is not an exception: catchError
@@ -78,10 +97,12 @@ func (f *fiber) start() {
 	eventloop.Activate()
 	go f.main()
 	<-back
+	eventloop.Received()
 	current = self
 }
 
 func (f *fiber) main() {
+	eventloop.Received()
 	result := f.runBody()
 	f.finish(result)
 	eventloop.Deactivate()
@@ -114,6 +135,7 @@ func (f *fiber) runBody() (result outcome) {
 func (f *fiber) letGo() {
 	if lender := f.lender; lender != nil {
 		f.lender = nil
+		eventloop.HandOver()
 		lender <- struct{}{}
 		return
 	}

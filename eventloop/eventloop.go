@@ -42,6 +42,10 @@ var gil sync.Mutex
 
 var serialized bool
 
+// holder is the goroutine that holds the global lock, or 0 while the lock is
+// free or on its way from one goroutine to another (see HandOver).
+var holder atomic.Uintptr
+
 // SerializeTurns makes PureScript code take the global lock; the calling
 // goroutine, the program's `main` at init, holds it from now on.
 func SerializeTurns() {
@@ -50,20 +54,68 @@ func SerializeTurns() {
 	}
 	serialized = true
 	gil.Lock()
+	holder.Store(goroutine())
 }
 
 // Acquire takes the global lock, blocking until its holder lets go.
 func Acquire() {
 	if serialized {
 		gil.Lock()
+		holder.Store(goroutine())
 	}
 }
 
 // Release lets go of the global lock.
 func Release() {
 	if serialized {
+		holder.Store(0)
 		gil.Unlock()
 	}
+}
+
+// HandOver and Received pass the global lock from one goroutine to another
+// without Release and Acquire, as a fiber's starter lends it to the fiber
+// and the fiber hands it back: the giving goroutine calls HandOver before it
+// lets the other one continue, which calls Received once it does.
+func HandOver() {
+	holder.Store(0)
+}
+
+func Received() {
+	if serialized {
+		holder.Store(goroutine())
+	}
+}
+
+// Unlocked runs a call that blocks for as long as it takes (it waits for a
+// process, the network, standard input, a timer or a channel) without the
+// global lock, so Aff fibers run while it waits, and takes the lock back
+// before it returns, also when the call panics. An `Effect` foreign function
+// wraps its blocking Go call in it. On a goroutine that does not hold the
+// lock, such as a Go.IO thread, or in a program without Aff, it just runs the
+// call.
+func Unlocked(call func()) {
+	if !tracksHolder || !serialized || holder.Load() != goroutine() {
+		call()
+		return
+	}
+	takeBack := letGoForCall()
+	defer takeBack()
+	call()
+}
+
+// letGoForCall lets go of the global lock for Unlocked and returns what takes
+// it back.
+var letGoForCall = func() (takeBack func()) {
+	Release()
+	return Acquire
+}
+
+// LetGoForCallsWith replaces how Unlocked lets go of the global lock and
+// takes it back: aff hands a fiber's lent lock back to its starter, and
+// makes the fiber the running one again afterwards.
+func LetGoForCallsWith(letGo func() (takeBack func())) {
+	letGoForCall = letGo
 }
 
 // active counts the goroutines that run or wait to run PureScript code, and
@@ -115,8 +167,9 @@ func Turn(callback func()) {
 	}
 	Activate()
 	gil.Lock()
+	holder.Store(goroutine())
 	defer Deactivate()
-	defer gil.Unlock()
+	defer Release()
 	callback()
 }
 
