@@ -7,10 +7,6 @@ import (
 	"github.com/i-am-the-slime/iris-go/exception"
 )
 
-// operations guards the state that asynchronous steps share with the
-// goroutines that complete them.
-var operations sync.Mutex
-
 func init() {
 	eventloop.SerializeTurns()
 }
@@ -32,71 +28,64 @@ type completion struct {
 	removed bool
 }
 
-// fiber is a running or finished Aff fiber; the one holding the baton is
-// `running`.
+// fiber is a running or finished Aff fiber. Every field belongs to whoever
+// holds the global lock.
 type fiber struct {
-	wake      chan struct{}
 	interrupt *exception.Error
 	masked    int
 	started   bool
 	done      bool
 	result    outcome
 	joiners   []*completion
-	blocked   *asyncOp
-	body      func(*fiber) any
+	// blocked is the step the fiber waits for while it does not hold the
+	// lock.
+	blocked *asyncOp
+	body    func() any
+	// lender is the goroutine that started the fiber and waits, holding the
+	// lock for it, until the fiber first blocks or finishes.
+	lender chan struct{}
 	// supervisor collects the fibers this fiber forks, for `supervise`.
 	supervisor *supervisor
 }
 
-// asyncOp is one pending asynchronous step (makeAff, delay, a join).
-type asyncOp struct {
-	owner    *fiber
-	done     bool
-	canceled bool
-	waiting  bool
-	result   any
+func newFiber[A any](action func() A, sup *supervisor) *fiber {
+	return &fiber{body: func() any { return action() }, supervisor: sup}
 }
 
-func newFiber(body func(*fiber) any, sup *supervisor) *fiber {
-	return &fiber{wake: eventloop.NewWake(), body: body, supervisor: sup}
-}
+// current is the fiber that holds the global lock: the Aff code it runs
+// receives no fiber. Every step that lets go of the lock sets it again once
+// it has it back.
+var current *fiber
 
-// checkInterrupt unwinds a fiber killed while it was running or queued.
+// checkInterrupt unwinds a fiber killed while it was running or runnable.
 func (f *fiber) checkInterrupt() {
 	if f.interrupt != nil && f.masked == 0 {
 		panic(killSignal{})
 	}
 }
 
-// start runs a fiber's first steps now, on its own goroutine, and returns
-// when it first suspends or finishes.
+// start runs a fiber's first steps now, on a goroutine of its own, and
+// returns when it first blocks or finishes: the synchronous call of forkAff
+// and launchAff in JavaScript.
 func (f *fiber) start() {
 	if f.started {
 		return
 	}
+	self := current
 	f.started = true
+	back := make(chan struct{})
+	f.lender = back
+	eventloop.Activate()
 	go f.main()
-	eventloop.YieldTo(f.wake)
-}
-
-// launch is Fiber.run: inside a drain of Aff's scheduler the fiber starts at
-// once, as start does; outside one it starts a drain, which returns only once
-// no fiber can run.
-func (f *fiber) launch() {
-	if eventloop.Draining() || f.started {
-		f.start()
-		return
-	}
-	f.started = true
-	go f.main()
-	eventloop.Drain(f.wake)
+	<-back
+	current = self
 }
 
 func (f *fiber) main() {
-	<-f.wake
 	result := f.runBody()
 	f.finish(result)
-	eventloop.Release()
+	eventloop.Deactivate()
+	f.letGo()
 }
 
 func (f *fiber) runBody() (result outcome) {
@@ -113,10 +102,22 @@ func (f *fiber) runBody() (result outcome) {
 			panic(recovered)
 		}
 	}()
+	current = f
 	if f.interrupt != nil {
 		return outcome{failure: f.interrupt}
 	}
-	return outcome{value: f.body(f)}
+	return outcome{value: f.body()}
+}
+
+// letGo hands the lock back to the fiber's lender, the first time, and
+// releases it after that.
+func (f *fiber) letGo() {
+	if lender := f.lender; lender != nil {
+		f.lender = nil
+		lender <- struct{}{}
+		return
+	}
+	eventloop.Release()
 }
 
 // finish records the result and runs the completion handlers in
@@ -156,7 +157,6 @@ func (f *fiber) onComplete(handler func(outcome), rethrow bool) func() {
 }
 
 // kill interrupts the fiber; `done` runs once it has finished unwinding.
-// Only the baton holder calls it.
 func (f *fiber) kill(failure exception.Error, done func()) func() {
 	if f.done {
 		done()
@@ -171,35 +171,87 @@ func (f *fiber) kill(failure exception.Error, done func()) func() {
 		f.finish(outcome{failure: f.interrupt})
 		return cancel
 	}
-	operations.Lock()
-	op := f.blocked
-	interruptible := op != nil && !op.done && f.masked == 0
-	if interruptible {
-		op.canceled = true
-	}
-	operations.Unlock()
-	if interruptible {
-		eventloop.YieldTo(f.wake)
+	if f.blocked != nil && f.masked == 0 {
+		f.blocked.cancel()
 	}
 	return cancel
 }
 
-// await suspends the fiber on `op` until it completes or the fiber is
-// killed. A killed fiber runs `onCancel` (a finalizer, uninterruptible) and
-// unwinds.
-func (f *fiber) await(op *asyncOp, onCancel func()) any {
-	operations.Lock()
-	if !op.done {
-		op.waiting = true
-		f.blocked = op
-		operations.Unlock()
-		eventloop.Suspend(f.wake)
-		operations.Lock()
-		f.blocked = nil
+// asyncOp is one step a fiber may block on (makeAff, delay, a join). Any
+// goroutine may complete it; the first completion or cancellation wins.
+type asyncOp struct {
+	mu     sync.Mutex
+	state  opState
+	result any
+	wake   chan struct{}
+	// keepAlive is whether the program stays alive while the fiber waits,
+	// as for a timer.
+	keepAlive bool
+}
+
+type opState uint8
+
+const (
+	pending opState = iota
+	waiting
+	completed
+	canceled
+)
+
+// complete resolves the step from any goroutine.
+func (op *asyncOp) complete(result any) {
+	op.settle(completed, result)
+}
+
+// cancel abandons the step for a fiber that is killed while it waits.
+func (op *asyncOp) cancel() {
+	op.settle(canceled, nil)
+}
+
+func (op *asyncOp) settle(state opState, result any) {
+	op.mu.Lock()
+	if op.state == completed || op.state == canceled {
+		op.mu.Unlock()
+		return
 	}
-	canceled := op.canceled
-	operations.Unlock()
-	if canceled {
+	waiter := op.state == waiting
+	op.state, op.result = state, result
+	op.mu.Unlock()
+	if waiter {
+		if !op.keepAlive {
+			eventloop.Activate()
+		}
+		close(op.wake)
+	}
+}
+
+// await blocks the fiber, without the lock, until `op` completes or the
+// fiber is killed. A killed fiber runs `onCancel` (a finalizer,
+// uninterruptible) and unwinds.
+//
+// A step that completed before the fiber had to block still ends the
+// synchronous start of a fiber, as a callback the registration calls in
+// JavaScript enqueues the resumption: the starter continues first.
+func (f *fiber) await(op *asyncOp, onCancel func()) any {
+	op.mu.Lock()
+	if op.state == pending {
+		op.state = waiting
+		op.wake = make(chan struct{})
+		op.mu.Unlock()
+		f.blocked = op
+		f.block(op)
+		f.blocked = nil
+		op.mu.Lock()
+	} else if f.lender != nil {
+		op.mu.Unlock()
+		f.letGo()
+		eventloop.Acquire()
+		current = f
+		op.mu.Lock()
+	}
+	wasCanceled := op.state == canceled
+	op.mu.Unlock()
+	if wasCanceled {
 		if onCancel != nil {
 			f.masked++
 			func() {
@@ -213,47 +265,14 @@ func (f *fiber) await(op *asyncOp, onCancel func()) any {
 	return op.result
 }
 
-// requeue suspends the running fiber behind every goroutine that is ready,
-// as a resumption that JavaScript's Aff enqueues on its scheduler.
-func (f *fiber) requeue() {
-	eventloop.Requeue(f.wake)
-}
-
-func (f *fiber) newOp() *asyncOp {
-	return &asyncOp{owner: f}
-}
-
-// complete resolves an async step from any goroutine; the first resolution
-// wins and a canceled step ignores it.
-func (op *asyncOp) complete(result any) {
-	operations.Lock()
-	if op.done || op.canceled {
-		operations.Unlock()
-		return
+func (f *fiber) block(op *asyncOp) {
+	if !op.keepAlive {
+		eventloop.Deactivate()
 	}
-	op.done = true
-	op.result = result
-	waiting := op.waiting
-	operations.Unlock()
-	if waiting {
-		eventloop.Schedule(op.owner.wake)
-	}
-}
-
-// completed is whether the step has a result yet, which another goroutine
-// may be delivering.
-func (op *asyncOp) completed() bool {
-	operations.Lock()
-	defer operations.Unlock()
-	return op.done
-}
-
-// waitFor blocks the current fiber until `target` finishes, without
-// observing its failure (`rethrow` false).
-func (f *fiber) waitFor(target *fiber) outcome {
-	op := f.newOp()
-	target.onComplete(func(result outcome) { op.complete(result) }, false)
-	return f.await(op, nil).(outcome)
+	f.letGo()
+	<-op.wake
+	eventloop.Acquire()
+	current = f
 }
 
 // killAndWait interrupts `target` and waits, uninterruptibly, until it has
@@ -262,7 +281,7 @@ func (f *fiber) killAndWait(target *fiber, failure exception.Error) {
 	if target.done {
 		return
 	}
-	op := f.newOp()
+	op := &asyncOp{}
 	target.kill(failure, func() { op.complete(nil) })
 	f.masked++
 	defer func() { f.masked-- }()

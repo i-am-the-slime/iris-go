@@ -1,7 +1,6 @@
 package eventloop
 
 import (
-	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -60,23 +59,6 @@ func TestAwaitWaitsForHeldEvents(t *testing.T) {
 	}
 }
 
-func TestLaterWaitsForTheDrainerToFinishItsTurn(t *testing.T) {
-	var order []string
-	fiber := NewWake()
-	go func() {
-		<-fiber
-		Later(func() { order = append(order, "later") })
-		waitUntilTheLaterCallbackIsReady()
-		Release()
-	}()
-	Drain(fiber)
-	order = append(order, "main continues")
-	Await()
-	if len(order) != 2 || order[0] != "main continues" || order[1] != "later" {
-		t.Fatalf("ran %v, want [main continues later]", order)
-	}
-}
-
 func TestLaterCallbacksRunInTheOrderTheyWereScheduled(t *testing.T) {
 	var order []int
 	for index := range 50 {
@@ -90,19 +72,5 @@ func TestLaterCallbacksRunInTheOrderTheyWereScheduled(t *testing.T) {
 	}
 	if len(order) != 50 {
 		t.Fatalf("ran %d callbacks, want 50", len(order))
-	}
-}
-
-// waitUntilTheLaterCallbackIsReady lets the goroutine behind a Later callback
-// line up for the baton before the fiber that scheduled it hands the baton on.
-func waitUntilTheLaterCallbackIsReady() {
-	for {
-		loop.mu.Lock()
-		ready := loop.pending == 0 && len(loop.queue)+len(loop.postponed) > 0
-		loop.mu.Unlock()
-		if ready {
-			return
-		}
-		runtime.Gosched()
 	}
 }

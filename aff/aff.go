@@ -1,4 +1,4 @@
-// Package aff implements Effect.Aff.
+// Package aff implements Effect.Aff as plain blocking Go.
 //
 // An `Aff a` is represented like an `Effect a`: a `func() A` that performs
 // its steps when called, on the goroutine of the fiber that runs it (see
@@ -8,12 +8,15 @@
 // and eliminators from the generated code, so this package never needs to
 // know the Either's Go type.
 //
-// Fibers are goroutines scheduled by eventloop's baton, which this package
-// turns on from its init (eventloop.SerializeTurns): in a program that links
-// aff, exactly one goroutine runs PureScript code at a time, as in JS. A
-// `ParAff a` has the same
-// representation as `Aff a` (`parallel` is unsafeCoerce): its combinators run
-// their operands as child fibers.
+// Every fiber is a goroutine that runs holding eventloop's global lock,
+// which this package turns on from its init (eventloop.SerializeTurns), and
+// lets go of it only while it blocks: delay sleeps, makeAff waits for its
+// callback, a join for the fiber's end. Starting a fiber lends it the lock
+// until it first blocks, as forkAff and launchAff run the fiber
+// synchronously in JavaScript; after that, which runnable fiber goes next is
+// up to Go's scheduler. A `ParAff a` has the same representation as `Aff a`
+// (`parallel` is unsafeCoerce): its combinators run their operands as child
+// fibers.
 package aff
 
 import "github.com/i-am-the-slime/iris-go/exception"

@@ -7,28 +7,17 @@ import (
 	"github.com/i-am-the-slime/iris-go/exception"
 )
 
-// The direct-style Aff API, for backends that represent an `Aff a` like an
-// `Effect a`: a `func() A` that performs its steps when called, on the
-// goroutine of the fiber that runs it. Such an action receives no fiber, so
-// the fiber holding the baton is `running`. A step that may hand the baton on
-// (a suspension, or starting another fiber) restores `running` before it
-// returns, so sequential Aff code is plain Go calls.
+// The direct-style Aff API: an `Aff a` is represented like an `Effect a`, a
+// `func() A` that performs its steps when called, on the goroutine of the
+// fiber that runs it. Such an action receives no fiber: the fiber holding the
+// global lock is `current`.
 
 // Fiber is a fiber handle for direct-style code.
 type Fiber = fiber
 
-var running *fiber
-
-func directBody[A any](action func() A) func(*fiber) any {
-	return func(f *fiber) any {
-		running = f
-		return action()
-	}
-}
-
 // NewFiber implements Effect.Aff._makeFiber: a fiber that has not started.
 func NewFiber[A any](action func() A) *Fiber {
-	return newFiber(directBody(action), nil)
+	return newFiber(action, nil)
 }
 
 // Supervisor is Effect.Aff's `Supervisor`: the fibers forked, at any depth,
@@ -39,7 +28,7 @@ type Supervisor = *supervisor
 // that has not started, and the supervisor its descendants register with.
 func NewSupervisedFiber[A any](action func() A) (*Fiber, Supervisor) {
 	sup := &supervisor{}
-	return newFiber(directBody(action), sup), sup
+	return newFiber(action, sup), sup
 }
 
 // KillAllDirect implements Effect.Aff._killAll: every live supervised fiber
@@ -53,7 +42,6 @@ func KillAllDirect(failure exception.Error, sup Supervisor, done func()) func(ex
 		done()
 		return func(exception.Error) {}
 	}
-	self := running
 	remaining := len(fibers)
 	cancelers := make([]func(), 0, len(fibers))
 	for _, f := range fibers {
@@ -64,7 +52,6 @@ func KillAllDirect(failure exception.Error, sup Supervisor, done func()) func(ex
 			}
 		}))
 	}
-	running = self
 	return func(exception.Error) {
 		for _, cancel := range cancelers {
 			cancel()
@@ -73,16 +60,15 @@ func KillAllDirect(failure exception.Error, sup Supervisor, done func()) func(ex
 }
 
 // ForkFiber implements Effect.Aff._fork: the child inherits the running
-// fiber's supervisor and, when immediate, runs until it first suspends.
+// fiber's supervisor and, when immediate, runs until it first blocks.
 func ForkFiber[A any](immediate bool, action func() A) *Fiber {
-	parent := running
-	child := newFiber(directBody(action), parent.supervisor)
+	parent := current
+	child := newFiber(action, parent.supervisor)
 	if parent.supervisor != nil {
 		parent.supervisor.add(child)
 	}
 	if immediate {
-		child.launch()
-		running = parent
+		child.start()
 	}
 	return child
 }
@@ -111,82 +97,52 @@ func FiberFields[A, E, EU, O any](
 	}
 	isSuspended = func() bool { return !f.started }
 	join = func(k func(E)) func() {
-		self := running
 		cancel := f.onComplete(func(result outcome) { k(either(result)) }, false)
 		f.start()
-		running = self
 		return cancel
 	}
 	kill = func(failure exception.Error) func(func(EU)) func() {
 		return func(k func(EU)) func() {
-			self := running
-			cancel := f.kill(failure, func() { k(unitRight) })
-			running = self
-			return cancel
+			return f.kill(failure, func() { k(unitRight) })
 		}
 	}
 	onComplete = func(completion O) func() {
 		return f.onComplete(func(outcome) { handler(completion)(func(E) {}) }, false)
 	}
-	run = func() {
-		self := running
-		f.launch()
-		running = self
-	}
+	run = f.start
 	return
 }
 
 // MakeAffDirect implements Effect.Aff.makeAff for the caller's `Either Error a`
-// representation E: the registration runs at once and the fiber suspends until
-// its callback delivers a result. Killing the suspended fiber runs the
-// registration's canceler before it unwinds.
-//
-// A callback that the registration itself calls still suspends the fiber: in
-// JavaScript it enqueues the resumption on Aff's scheduler, behind the
-// resumptions enqueued before it, and the fiber continues only when the
-// scheduler reaches it.
+// representation E: the registration runs at once and the fiber blocks until
+// its callback, called on any goroutine, delivers a result. Killing the
+// blocked fiber runs the registration's canceler before it unwinds.
 func MakeAffDirect[A, E any](
 	isLeft func(E) bool,
 	fromLeft func(E) exception.Error,
 	fromRight func(E) A,
 	register func(func(E)) func(exception.Error),
 ) A {
-	f := running
-	op := f.newOp()
+	f := current
+	op := &asyncOp{}
 	canceler := register(func(result E) { op.complete(result) })
-	running = f
-	if op.completed() {
-		f.requeue()
-		running = f
-	}
-	result := f.await(op, func() {
-		running = f
-		canceler(*f.interrupt)
-	})
-	running = f
-	either := result.(E)
+	either := f.await(op, func() { canceler(*f.interrupt) }).(E)
 	if isLeft(either) {
 		panic(fromLeft(either))
 	}
 	return fromRight(either)
 }
 
-// DelayDirect implements Effect.Aff._delay; the Right constructor the
-// JavaScript implementation receives is not used.
+// DelayDirect implements Effect.Aff._delay, keeping the program alive while
+// it waits; the Right constructor the JavaScript implementation receives is
+// not used.
 func DelayDirect(_ any, milliseconds float64) {
-	f := running
-	op := f.newOp()
-	retire := eventloop.Hold()
+	f := current
+	op := &asyncOp{keepAlive: true}
 	timer := time.AfterFunc(time.Duration(milliseconds*float64(time.Millisecond)), func() {
 		op.complete(nil)
-		retire()
 	})
-	f.await(op, func() {
-		if timer.Stop() {
-			retire()
-		}
-	})
-	running = f
+	f.await(op, func() { timer.Stop() })
 }
 
 // GeneralBracketDirect implements Effect.Aff.generalBracket, with the
@@ -201,13 +157,13 @@ func GeneralBracketDirect[A, B any](
 	killed func(exception.Error) func(A),
 	use func(A) B,
 ) B {
-	f := running
+	f := current
 	resource := uninterruptibleDirect(f, acquire)
 	if f.interrupt != nil && f.masked == 0 {
 		releaseDirect(f, func() { killed(*f.interrupt)(resource) })
 		panic(killSignal{})
 	}
-	value, failure, isKilled := protectDirect(f, func() B { return use(resource) })
+	value, failure, isKilled := protectDirect(func() B { return use(resource) })
 	switch {
 	case isKilled:
 		releaseDirect(f, func() { killed(*f.interrupt)(resource) })
@@ -222,23 +178,19 @@ func GeneralBracketDirect[A, B any](
 
 func releaseDirect(f *fiber, release func()) {
 	uninterruptibleDirect(f, func() struct{} {
-		protectDirect(f, func() struct{} { release(); return struct{}{} })
+		protectDirect(func() struct{} { release(); return struct{}{} })
 		return struct{}{}
 	})
 }
 
 func uninterruptibleDirect[A any](f *fiber, action func() A) A {
 	f.masked++
-	defer func() {
-		f.masked--
-		running = f
-	}()
+	defer func() { f.masked-- }()
 	return action()
 }
 
-func protectDirect[A any](f *fiber, action func() A) (value A, failure *exception.Error, killed bool) {
+func protectDirect[A any](action func() A) (value A, failure *exception.Error, killed bool) {
 	defer func() {
-		running = f
 		if recovered := recover(); recovered != nil {
 			if _, ok := recovered.(killSignal); ok {
 				killed = true
@@ -258,10 +210,10 @@ func protectDirect[A any](f *fiber, action func() A) (value A, failure *exceptio
 // child fibers, the function's first. The first failure kills the other
 // operand and is rethrown once it has unwound.
 func ParApplyDirect[A, B any](functions func() func(A) B, values func() A) B {
-	f := running
-	left := newFiber(directBody(functions), nil)
-	right := newFiber(directBody(values), nil)
-	op := f.newOp()
+	f := current
+	left := newFiber(functions, nil)
+	right := newFiber(values, nil)
+	op := &asyncOp{}
 	remaining := 2
 	settled := func(result outcome) {
 		if result.failure != nil {
@@ -277,12 +229,9 @@ func ParApplyDirect[A, B any](functions func() func(A) B, values func() A) B {
 	right.onComplete(settled, false)
 	children := []*fiber{left, right}
 	startAll(children)
-	running = f
 	result := f.await(op, func() { killAll(f, children, *f.interrupt) })
-	running = f
 	if failed, ok := result.(outcome); ok {
 		killAll(f, children, *failed.failure)
-		running = f
 		panic(*failed.failure)
 	}
 	return left.result.value.(func(A) B)(right.result.value.(A))
@@ -292,9 +241,9 @@ func ParApplyDirect[A, B any](functions func() func(A) B, values func() A) B {
 // succeed wins and the other is killed; when both fail, the later failure is
 // rethrown.
 func ParAltDirect[A any](first func() A, second func() A) A {
-	f := running
-	children := []*fiber{newFiber(directBody(first), nil), newFiber(directBody(second), nil)}
-	op := f.newOp()
+	f := current
+	children := []*fiber{newFiber(first, nil), newFiber(second, nil)}
+	op := &asyncOp{}
 	failures := 0
 	for _, child := range children {
 		child.onComplete(func(result outcome) {
@@ -309,10 +258,8 @@ func ParAltDirect[A any](first func() A, second func() A) A {
 		}, false)
 	}
 	startAll(children)
-	running = f
 	result := f.await(op, func() { killAll(f, children, *f.interrupt) }).(outcome)
 	killAll(f, children, exception.Error{Message: "Alt: early exit"})
-	running = f
 	if result.failure != nil {
 		panic(*result.failure)
 	}
@@ -362,20 +309,20 @@ func SequenceParArrayDirect[A any](actions []func() A) []A {
 }
 
 // RunHere runs an Aff to completion as a fiber on the calling goroutine,
-// which does not hold the baton, and returns its result; its failure is
-// rethrown on the caller. It is launchAff from a Go callback that waits for
-// the outcome anyway, such as an HTTP handler, minus the fiber's goroutine
-// and the switches to it and back. The fiber runs as one launched from a
-// turn would: in a drain of its own, unless one is under way; while it is
-// suspended only the calling goroutine waits.
+// which does not hold the global lock, and returns its result; its failure
+// is rethrown on the caller. It is launchAff from a Go callback that waits
+// for the outcome anyway, such as an HTTP handler, minus the fiber's
+// goroutine.
 func RunHere[A any](action func() A) A {
-	f := newFiber(directBody(action), nil)
+	f := newFiber(action, nil)
 	f.started = true
 	f.joiners = []*completion{{handler: func(outcome) {}}}
-	eventloop.Enter(f.wake)
+	eventloop.Activate()
+	eventloop.Acquire()
 	result := f.runBody()
 	f.finish(result)
 	eventloop.Release()
+	eventloop.Deactivate()
 	if result.failure != nil {
 		panic(*result.failure)
 	}

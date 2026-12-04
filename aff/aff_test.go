@@ -341,7 +341,7 @@ func TestTraverseParArrayRunsElementsConcurrentlyInSourceOrder(t *testing.T) {
 	}
 }
 
-func TestLaunchDrainsUntilNoFiberCanRun(t *testing.T) {
+func TestLaunchReturnsOnceTheFiberFirstSuspends(t *testing.T) {
 	log := &trace{}
 	launch(func() int {
 		log.add("parent")
@@ -351,10 +351,10 @@ func TestLaunchDrainsUntilNoFiberCanRun(t *testing.T) {
 	})
 	log.add("main")
 	eventloop.Await()
-	expect(t, log, "parent,joined 1,main")
+	expect(t, log, "parent,main,joined 1")
 }
 
-func TestForkInsideADrainRunsTheChildUntilItSuspends(t *testing.T) {
+func TestForkRunsTheChildUntilItsFirstAsynchronousStep(t *testing.T) {
 	log := &trace{}
 	launch(func() int {
 		child := ForkFiber(true, func() int {
@@ -368,7 +368,66 @@ func TestForkInsideADrainRunsTheChildUntilItSuspends(t *testing.T) {
 	})
 	log.add("main")
 	eventloop.Await()
-	expect(t, log, "child,parent,child joined,main")
+	expect(t, log, "child,parent,main,child joined")
+}
+
+func TestTheProgramEndsWhileAFiberWaitsForWhatNothingPendingCompletes(t *testing.T) {
+	resumed := false
+	launch(func() struct{} {
+		makeAff(func(func(outcome)) {})
+		resumed = true
+		return struct{}{}
+	})
+	eventloop.Await()
+	if resumed {
+		t.Fatal("the stuck fiber resumed")
+	}
+}
+
+func TestKillingAFiberThatWaitsForItsCallbackRunsTheCanceler(t *testing.T) {
+	log := &trace{}
+	victim := launch(func() struct{} {
+		MakeAffDirect(
+			func(outcome) bool { return false },
+			func(outcome) exception.Error { return exception.Error{} },
+			func(outcome) int { return 0 },
+			func(func(outcome)) func(exception.Error) {
+				return func(e exception.Error) { log.add("canceled " + e.Message) }
+			})
+		log.add("resumed")
+		return struct{}{}
+	})
+	launch(func() struct{} {
+		kill(victim, exception.Error{Message: "stop"}, func() { log.add("kill done") })
+		return struct{}{}
+	})
+	eventloop.Await()
+	expect(t, log, "canceled stop,kill done")
+}
+
+func TestFibersHandValuesOnThroughAMakeAffChannelWithoutRaces(t *testing.T) {
+	const fibers, rounds = 8, 500
+	shared := 0
+	var children []*Fiber
+	launch(func() struct{} {
+		for range fibers {
+			children = append(children, ForkFiber(true, func() int {
+				for range rounds {
+					shared++
+					resolvedOnAnotherGoroutine(0)
+				}
+				return 0
+			}))
+		}
+		for _, child := range children {
+			join(child)
+		}
+		return struct{}{}
+	})
+	eventloop.Await()
+	if shared != fibers*rounds {
+		t.Fatalf("shared = %d", shared)
+	}
 }
 
 func TestAnUncaughtFiberFailureIsAGoPanicOnALaterTurn(t *testing.T) {

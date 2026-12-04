@@ -13,7 +13,7 @@ import (
 // RunHere on the request's goroutine, alongside plain turns: some fibers finish at once, the
 // others suspend on a step another goroutine completes and resume later, between other
 // goroutines' code. PureScript code never overlaps: the race detector sees the plain counter and
-// the occupancy flag only ever handed on through the baton.
+// the occupancy flag only ever handed on through the global lock.
 func TestFibersOfManyGoroutinesNeverOverlap(t *testing.T) {
 	const goroutines, requestsEach = 32, 300
 	count := 0
@@ -77,29 +77,6 @@ func TestFibersOfManyGoroutinesNeverOverlap(t *testing.T) {
 	}
 }
 
-func TestAWaitingTurnRunsAfterTheFibersQueuedBeforeIt(t *testing.T) {
-	log := &trace{}
-	launch(func() struct{} {
-		release := make(chan struct{})
-		done := eventloop.Hold()
-		go func() {
-			<-release
-			eventloop.Turn(func() { log.add("turn") })
-			done()
-		}()
-		ForkFiber(true, func() struct{} {
-			resolvedAtOnce(0)
-			log.add("requeued fiber")
-			return struct{}{}
-		})
-		close(release)
-		log.add("parent")
-		return struct{}{}
-	})
-	eventloop.Await()
-	expect(t, log, "parent,requeued fiber,turn")
-}
-
 func TestRunHereReturnsTheResultOfAFiberThatSuspended(t *testing.T) {
 	var result int
 	onGoroutinesTakingTurns(func() {
@@ -124,7 +101,7 @@ func TestRunHereRethrowsTheFibersFailureOnTheCaller(t *testing.T) {
 	}
 }
 
-func TestRunHereRunsTheFibersItForksInItsDrain(t *testing.T) {
+func TestRunHereLendsTheLockToTheFibersItForks(t *testing.T) {
 	log := &trace{}
 	onGoroutinesTakingTurns(func() {
 		RunHere(func() struct{} {
