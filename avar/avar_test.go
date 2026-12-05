@@ -35,9 +35,11 @@ func (value tagged) String() string {
 }
 
 func left(failure exception.Error) tagged { return tagged{"Left", failure.Message} }
-func just(value int) tagged             { return tagged{"Just", fmt.Sprint(value)} }
+func just(value int) tagged               { return tagged{"Just", fmt.Sprint(value)} }
 
 type interpreter struct {
+	// results calls the variants whose callbacks take a value and a failure apart.
+	results   bool
 	variables []AVar[int]
 	cancelers map[int]func()
 	log       []string
@@ -52,6 +54,9 @@ func (in *interpreter) perform(s step) {
 	}
 	right := func(value int) tagged { return tagged{"Right", fmt.Sprint(value)} }
 	avar := in.variables[s.Variable]
+	if in.results && in.performApart(s, avar, callback) {
+		return
+	}
 	switch s.Op {
 	case "put":
 		unit := func(struct{}) tagged { return tagged{tag: "Right"} }
@@ -81,6 +86,40 @@ func (in *interpreter) perform(s step) {
 	}
 }
 
+// errorFailure stands in for the failure struct of a generated program.
+type errorFailure struct {
+	Failed bool
+	Left   exception.Error
+}
+
+// apart is the callback taking a value and a failure that hands the Either
+// they stand for to the callback.
+func apart[A any](callback func(tagged), right func(A) tagged) func(A, errorFailure) {
+	return func(value A, failure errorFailure) {
+		if failure.Failed {
+			callback(left(failure.Left))
+			return
+		}
+		callback(right(value))
+	}
+}
+
+func (in *interpreter) performApart(s step, avar AVar[int], callback func(tagged)) bool {
+	right := func(value int) tagged { return tagged{"Right", fmt.Sprint(value)} }
+	switch s.Op {
+	case "put":
+		unit := func(struct{}) tagged { return tagged{tag: "Right"} }
+		in.cancelers[s.ID] = PutVarResults(s.Value, avar, apart(callback, unit))
+	case "take":
+		in.cancelers[s.ID] = TakeVarResults(avar, apart(callback, right))
+	case "read":
+		in.cancelers[s.ID] = ReadVarResults(avar, apart(callback, right))
+	default:
+		return false
+	}
+	return true
+}
+
 func TestScenariosMatchAVarJs(t *testing.T) {
 	contents, err := os.ReadFile("testdata/scenarios.json")
 	if err != nil {
@@ -93,16 +132,19 @@ func TestScenariosMatchAVarJs(t *testing.T) {
 	if err := json.Unmarshal(contents, &scenarios); err != nil {
 		t.Fatal(err)
 	}
-	for index, scenario := range scenarios {
-		in := &interpreter{
-			variables: []AVar[int]{Empty[int](), NewVar(1000), Empty[int]()},
-			cancelers: map[int]func(){},
-		}
-		for _, s := range scenario.Steps {
-			in.perform(s)
-		}
-		if !slices.Equal(in.log, scenario.Log) {
-			t.Errorf("scenario %d:\n go %q\n js %q", index, in.log, scenario.Log)
+	for _, results := range []bool{false, true} {
+		for index, scenario := range scenarios {
+			in := &interpreter{
+				results:   results,
+				variables: []AVar[int]{Empty[int](), NewVar(1000), Empty[int]()},
+				cancelers: map[int]func(){},
+			}
+			for _, s := range scenario.Steps {
+				in.perform(s)
+			}
+			if !slices.Equal(in.log, scenario.Log) {
+				t.Errorf("scenario %d (results %t):\n go %q\n js %q", index, results, in.log, scenario.Log)
+			}
 		}
 	}
 }

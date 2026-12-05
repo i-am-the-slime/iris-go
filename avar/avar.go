@@ -82,6 +82,23 @@ func PutVar[A, E any](
 	return cell.delete
 }
 
+// PutVarResults is PutVar for a callback that takes the unit and the failure
+// F apart, as `func(_ struct{}, err ErrorFailure)`.
+func PutVarResults[A any, F exception.Failure](value A, avar AVar[A], callback func(struct{}, F)) func() {
+	deliver := func(failure *exception.Error) {
+		if failure != nil {
+			callback(struct{}{}, exception.Failed[F](*failure))
+			return
+		}
+		var succeeded F
+		callback(struct{}{}, succeeded)
+	}
+	variable := avar.state
+	cell := variable.puts.putLast(pending[A]{value: value, deliver: deliver})
+	variable.drain()
+	return cell.delete
+}
+
 // TryPutVar implements Effect.AVar._tryPutVar.
 func TryPutVar[A any](value A, avar AVar[A]) bool {
 	variable := avar.state
@@ -109,6 +126,36 @@ func ReadVar[A, E any](left func(exception.Error) E, right func(A) E, avar AVar[
 	cell := variable.reads.putLast(delivery(left, right, callback))
 	variable.drain()
 	return cell.delete
+}
+
+// TakeVarResults is TakeVar for a callback that takes the value and the
+// failure F apart, as `func(a A, err ErrorFailure)`.
+func TakeVarResults[A any, F exception.Failure](avar AVar[A], callback func(A, F)) func() {
+	variable := avar.state
+	cell := variable.takes.putLast(deliveryResults(callback))
+	variable.drain()
+	return cell.delete
+}
+
+// ReadVarResults is ReadVar for a callback that takes the value and the
+// failure F apart, as `func(a A, err ErrorFailure)`.
+func ReadVarResults[A any, F exception.Failure](avar AVar[A], callback func(A, F)) func() {
+	variable := avar.state
+	cell := variable.reads.putLast(deliveryResults(callback))
+	variable.drain()
+	return cell.delete
+}
+
+func deliveryResults[A any, F exception.Failure](callback func(A, F)) func(*exception.Error, A) {
+	return func(failure *exception.Error, value A) {
+		if failure != nil {
+			var none A
+			callback(none, exception.Failed[F](*failure))
+			return
+		}
+		var succeeded F
+		callback(value, succeeded)
+	}
 }
 
 func delivery[A, E any](left func(exception.Error) E, right func(A) E, callback func(E)) func(*exception.Error, A) {

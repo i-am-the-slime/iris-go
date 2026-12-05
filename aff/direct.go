@@ -133,6 +133,65 @@ func MakeAffDirect[A, E any](
 	return fromRight(either)
 }
 
+// MakeAffResults is MakeAffDirect for a callback that takes the `Right` value
+// and the failure F apart, as `func(a A, err ErrorFailure)`.
+func MakeAffResults[A any, F exception.Failure](register func(func(A, F)) func(exception.Error)) A {
+	f := current
+	op := &asyncOp{}
+	canceler := register(func(value A, failure F) { op.complete(results[A, F]{value, failure}) })
+	settled := f.await(op, func() { canceler(*f.interrupt) }).(results[A, F])
+	if e, failed := exception.FailureOf(settled.failure); failed {
+		panic(e)
+	}
+	return settled.value
+}
+
+// results are the two values a callback of MakeAffResults was called with.
+type results[A, F any] struct {
+	value   A
+	failure F
+}
+
+// FiberFieldsResults is FiberFields for callbacks that take the `Right` value
+// and the failure F apart, as `func(a A, err ErrorFailure)`, for the caller's
+// `OnComplete a` representation O.
+func FiberFieldsResults[A any, F exception.Failure, O any](
+	f *Fiber,
+	handler func(O) func(func(A, F)),
+) (
+	isSuspended func() bool,
+	join func(func(A, F)) func(),
+	kill func(exception.Error) func(func(struct{}, F)) func(),
+	onComplete func(O) func(),
+	run func(),
+) {
+	isSuspended = func() bool { return !f.started }
+	join = func(k func(A, F)) func() {
+		cancel := f.onComplete(func(result outcome) {
+			if result.failure != nil {
+				var none A
+				k(none, exception.Failed[F](*result.failure))
+				return
+			}
+			var succeeded F
+			k(result.value.(A), succeeded)
+		}, false)
+		f.start()
+		return cancel
+	}
+	kill = func(failure exception.Error) func(func(struct{}, F)) func() {
+		return func(k func(struct{}, F)) func() {
+			var succeeded F
+			return f.kill(failure, func() { k(struct{}{}, succeeded) })
+		}
+	}
+	onComplete = func(completion O) func() {
+		return f.onComplete(func(outcome) { handler(completion)(func(A, F) {}) }, false)
+	}
+	run = f.start
+	return
+}
+
 // DelayDirect implements Effect.Aff._delay, keeping the program alive while
 // it waits; the Right constructor the JavaScript implementation receives is
 // not used.
