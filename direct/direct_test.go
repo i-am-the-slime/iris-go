@@ -57,6 +57,52 @@ func TestCatchExceptionHandlesThrownErrors(t *testing.T) {
 	}
 }
 
+type errorFailure struct {
+	Failed bool
+	Left   exception.Error
+}
+
+func tryResults(action func() int) (int, errorFailure) {
+	return CatchErrorResults(func() (int, errorFailure) {
+		return action(), errorFailure{}
+	}, func(failure exception.Error) (int, errorFailure) {
+		return 0, exception.Failed[errorFailure](failure)
+	})
+}
+
+func TestCatchResultsReturnTheValueWhenNothingIsThrown(t *testing.T) {
+	value, err := tryResults(func() int { return 7 })
+	if value != 7 || err.Failed {
+		t.Fatalf("value %d, failure %v", value, err)
+	}
+}
+
+func TestCatchResultsReturnTheThrownErrorAsTheFailure(t *testing.T) {
+	_, err := tryResults(func() int { panic(exception.NewError("boom")) })
+	if !err.Failed || err.Left.Message != "boom" {
+		t.Fatalf("failure %v", err)
+	}
+}
+
+func TestCatchResultsKeepTheActionsOwnFailure(t *testing.T) {
+	value, err := CatchExceptionResults(
+		func(exception.Error) (int, errorFailure) { return -1, errorFailure{} },
+		func() (int, errorFailure) { return 0, exception.Failed[errorFailure](exception.NewError("own")) },
+	)
+	if value != 0 || !err.Failed || err.Left.Message != "own" {
+		t.Fatalf("value %d, failure %v", value, err)
+	}
+}
+
+func TestCatchResultsLetOtherPanicsPropagate(t *testing.T) {
+	defer func() {
+		if recovered := recover(); recovered != 42 {
+			t.Fatalf("recovered %v", recovered)
+		}
+	}()
+	tryResults(func() int { panic(42) })
+}
+
 func TestPartitionReturnsFieldsByLabel(t *testing.T) {
 	no, yes := Partition(func(x int) bool { return x > 1 }, []int{1, 2, 3})
 	if !slices.Equal(no, []int{1}) || !slices.Equal(yes, []int{2, 3}) {
@@ -112,5 +158,29 @@ func TestSortByPlacesIncomparableElementsAsJavaScriptDoes(t *testing.T) {
 		if got := *SortByMutable(&mutable, compareNumber); !slices.EqualFunc(got, c.want, same) {
 			t.Errorf("SortByMutable(%v) = %v, want %v", c.input, got, c.want)
 		}
+	}
+}
+
+func TestCatchResultsLetTheHandlerThrowToAnOuterCatch(t *testing.T) {
+	_, err := tryResults(func() int {
+		value, _ := tryResults(func() int { panic(exception.NewError("inner")) })
+		return value
+	})
+	if err.Failed {
+		t.Fatalf("inner failure leaked: %v", err)
+	}
+	_, outer := CatchExceptionResults(
+		func(failure exception.Error) (int, errorFailure) {
+			return 0, exception.Failed[errorFailure](failure)
+		},
+		func() (int, errorFailure) {
+			return CatchExceptionResults(
+				func(exception.Error) (int, errorFailure) { panic(exception.NewError("rethrown")) },
+				func() (int, errorFailure) { panic(exception.NewError("first")) },
+			)
+		},
+	)
+	if !outer.Failed || outer.Left.Message != "rethrown" {
+		t.Fatalf("outer failure %v", outer)
 	}
 }

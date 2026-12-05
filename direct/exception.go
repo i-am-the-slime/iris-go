@@ -13,6 +13,26 @@ func CatchException[A any](handler func(exception.Error) A, action func() A) A {
 	return value
 }
 
+// CatchExceptionResults is CatchException for an action and a handler that
+// return an Either's Right value and its failure apart, as a generated
+// program's `try` does: `value, err := direct.CatchExceptionResults(...)`.
+// The handler runs in the deferred function that recovers the Error, which
+// spares the action's results a copy through an intermediate.
+func CatchExceptionResults[A, F any](handler func(exception.Error) (A, F), action func() (A, F)) (value A, err F) {
+	defer func() {
+		recovered := recover()
+		if recovered == nil {
+			return
+		}
+		failure, thrown := exception.AsError(recovered)
+		if !thrown {
+			panic(recovered)
+		}
+		value, err = handler(failure)
+	}()
+	return action()
+}
+
 func attempt[A any](action func() A) (value A, failure exception.Error, failed bool) {
 	defer func() {
 		recovered := recover()
@@ -31,4 +51,10 @@ func attempt[A any](action func() A) (value A, failure exception.Error, failed b
 // the opposite order to catchException.
 func CatchError[A any](action func() A, handler func(exception.Error) A) A {
 	return CatchException(handler, action)
+}
+
+// CatchErrorResults is CatchError for an action and a handler that return an
+// Either's Right value and its failure apart.
+func CatchErrorResults[A, F any](action func() (A, F), handler func(exception.Error) (A, F)) (A, F) {
+	return CatchExceptionResults(handler, action)
 }
