@@ -2,6 +2,7 @@ package intmap
 
 import (
 	"maps"
+	"math"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -185,6 +186,27 @@ func TestAWalkThatDeletesOrOverwritesItsEntriesSeesEveryOne(t *testing.T) {
 		keys, values := entriesOf(t, m)
 		if seen != 300 || len(keys) != 150 || values[0] != -1 || keys[149] != 299*step {
 			t.Fatalf("step %d: saw %d, kept %d", step, seen, len(keys))
+		}
+	}
+}
+
+func TestKeysAtTheEndsOfIntAreKeptWithAnyOthers(t *testing.T) {
+	extremes := []int{math.MaxInt, math.MinInt, math.MaxInt - 1, math.MinInt + 1, 0, -1, 1, 1 << 62, -(1 << 62)}
+	for _, first := range extremes {
+		for _, second := range extremes {
+			for _, third := range extremes {
+				m, model := New[int, int](), map[int]int{}
+				for at, key := range []int{first, second, third} {
+					m.Insert(key, at)
+					model[key] = at
+				}
+				agrees(t, "extremes", m, model)
+				for _, key := range extremes {
+					if _, want := model[key]; m.Member(key) != want {
+						t.Fatalf("%d, %d, %d: member %d", first, second, third, key)
+					}
+				}
+			}
 		}
 	}
 }

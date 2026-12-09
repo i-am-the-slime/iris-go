@@ -2,6 +2,7 @@ package intset
 
 import (
 	"maps"
+	"math"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -110,6 +111,35 @@ func TestUnionAndIntersectionAgreeWithGoMaps(t *testing.T) {
 		want := slices.Sorted(maps.Keys(leftModel))
 		if got := keysOf(t, left); !slices.Equal(got, want) || left.Len() != len(want) {
 			t.Fatalf("spread %d: union has %d keys, want %d", spread, left.Len(), len(want))
+		}
+	}
+}
+
+func TestKeysAtTheEndsOfIntAreKeptWithAnyOthers(t *testing.T) {
+	extremes := []int{math.MaxInt, math.MinInt, math.MaxInt - 1, math.MinInt + 1, 0, -1, 1, 1 << 62, -(1 << 62)}
+	for _, first := range extremes {
+		for _, second := range extremes {
+			for _, third := range extremes {
+				set, model := New(), map[int]struct{}{}
+				for _, key := range []int{first, second, third} {
+					set.Insert(key, struct{}{})
+					model[key] = struct{}{}
+				}
+				if keys := keysOf(t, set); !slices.Equal(keys, slices.Sorted(maps.Keys(model))) {
+					t.Fatalf("%d, %d, %d: keys %v", first, second, third, keys)
+				}
+				for _, key := range extremes {
+					if _, want := model[key]; set.Member(key) != want {
+						t.Fatalf("%d, %d, %d: member %d", first, second, third, key)
+					}
+				}
+				union := New()
+				union.Insert(first, struct{}{})
+				union.Union(set)
+				if keys := keysOf(t, union); !slices.Equal(keys, slices.Sorted(maps.Keys(model))) {
+					t.Fatalf("%d, %d, %d: union %v", first, second, third, keys)
+				}
+			}
 		}
 	}
 }

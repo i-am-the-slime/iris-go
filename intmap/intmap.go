@@ -57,6 +57,15 @@ func NewSpanning[K Key, V any](span int) *Map[K, V] {
 	return &Map[K, V]{values: make([]V, span), present: make([]uint64, (span+63)>>6)}
 }
 
+// slotsReach bounds the keys the slots hold to those from -slotsReach to slotsReach-1, so that
+// the spans between them and the bounds of the slots stay far from overflowing an int. The table
+// holds keys beyond, such as top and bottom.
+const slotsReach = 1 << 61
+
+func withinSlotsReach(key int) bool {
+	return uint(key+slotsReach) < 2*slotsReach
+}
+
 // minimumSlots is how many slots a map may span whatever its size.
 const minimumSlots = 256
 
@@ -182,6 +191,9 @@ func (m *Map[K, V]) bound(key int) {
 // reachKey grows the slots to span a key outside them, unless the keys would spread too far
 // for them: whether it did.
 func (m *Map[K, V]) reachKey(key int) bool {
+	if !withinSlotsReach(key) {
+		return false
+	}
 	low, high := key, key
 	if m.count > 0 {
 		low, high = m.slotBounds()
@@ -221,7 +233,9 @@ func (m *Map[K, V]) reach(low int, high int, key int) {
 
 // becomeTable moves the entries out of the slots into a table.
 func (m *Map[K, V]) becomeTable() {
-	m.low, m.high = m.slotBounds()
+	if m.count > 0 {
+		m.low, m.high = m.slotBounds()
+	}
 	table := make(map[K]V, m.count+1)
 	for key, value := range m.All() {
 		table[key] = value
@@ -241,7 +255,8 @@ func (m *Map[K, V]) tableInsert(key K, value V) {
 	}
 	m.count++
 	m.bound(int(key))
-	if bits.OnesCount(uint(m.count)) == 1 && m.high-m.low+1 <= slotsAllowed(m.count) {
+	if bits.OnesCount(uint(m.count)) == 1 && withinSlotsReach(m.low) && withinSlotsReach(m.high) &&
+		m.high-m.low+1 <= slotsAllowed(m.count) {
 		m.becomeSlots()
 	}
 }

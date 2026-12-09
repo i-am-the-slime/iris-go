@@ -25,6 +25,15 @@ type Set struct {
 	sorted []int
 }
 
+// wordsReach bounds the keys the words hold to those from -wordsReach to wordsReach-1, so that
+// the spans between them and the bounds of the words stay far from overflowing an int. The table
+// holds keys beyond, such as top and bottom.
+const wordsReach = 1 << 61
+
+func withinWordsReach(key int) bool {
+	return uint(key+wordsReach) < 2*wordsReach
+}
+
 // minimumWords is how many words a set may span whatever its size: 64 words span 4096 keys.
 const minimumWords = 64
 
@@ -94,13 +103,13 @@ func (s *Set) insertFar(key int) {
 		}
 		return
 	}
-	if len(s.words) == 0 {
+	if len(s.words) == 0 && withinWordsReach(key) {
 		s.base = key &^ 63
 		s.words = append(s.words[:0], 0)
 	}
 	offset := key - s.base
 	if offset < 0 || offset>>6 >= len(s.words) {
-		if !s.reach(key) {
+		if !withinWordsReach(key) || !s.reach(key) {
 			s.becomeTable()
 			s.Insert(key, struct{}{})
 			return
