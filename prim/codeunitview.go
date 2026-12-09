@@ -281,10 +281,17 @@ func ASCIIText(text string) string {
 
 // longerASCIIText is ASCIIText for text of sixteen bytes or more, or holding a byte beyond ASCII
 // among its first sixteen. It reads eight bytes at a time, each eight one load, which Go allows
-// unaligned on every target, and reads a long text's ASCII-ness off its marks.
+// unaligned on every target, and reads a long text's ASCII-ness off its marks and a text of
+// more than asciiScannedBelow bytes off its kept ASCII prefix (asciiprefix.go).
 func longerASCIIText(text string) string {
 	if len(text) >= markedTextFrom {
 		return longASCIIText(text)
+	}
+	if len(text) > asciiScannedBelow {
+		if asciiThrough(text, len(text)-1) {
+			return text
+		}
+		return ""
 	}
 	index := 0
 	for ; index+8 <= len(text); index += 8 {

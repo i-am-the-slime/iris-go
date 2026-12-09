@@ -196,7 +196,7 @@ func codeUnitIndexOf(pattern string, s string) int {
 }
 
 func CharAt(i int, s string) rune {
-	if asciiThroughFirstOrSecond(s, i) {
+	if uint(i) < uint(len(s)) && s[i] < utf8.RuneSelf && (firstSixteenASCII(s, i) || asciiThrough(s, i)) {
 		return rune(s[i])
 	}
 	unit, ok := codeUnitAt(s, int(i))
@@ -620,10 +620,10 @@ func decodeCodeUnits(units []rune, s string) int {
 
 // CodeUnitCharAt implements Data.String.CodeUnits._charAt.
 func CodeUnitCharAt(i int, s string) (rune, bool) {
-	if asciiThroughFirstOrSecond(s, i) {
+	if uint(i) < uint(len(s)) && s[i] < utf8.RuneSelf && (firstSixteenASCII(s, i) || asciiThrough(s, i)) {
 		return rune(s[i]), true
 	}
-	return codeUnitAt(s, int(i))
+	return codeUnitAt(s, i)
 }
 
 // CodeUnitToChar implements Data.String.CodeUnits._toChar: found only for a

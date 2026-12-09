@@ -24,7 +24,17 @@ import (
 // unit ends between that character's surrogates, and whether the bytes before
 // the offset are valid UTF-8.
 func codeUnitBoundary(s string, n int) (offset int, split bool, valid bool) {
+	ascii := 0
+	if n >= asciiScannedBelow && (n < markedFrom || len(s) < markedTextFrom) {
+		// Past the marks' thresholds the marks know the ASCII prefix.
+		if ascii = knownASCIIPrefix(s); n <= ascii {
+			return n, false, true
+		}
+	}
 	offset, units := markedPrefix(s, n)
+	if offset < ascii {
+		offset, units = ascii, ascii
+	}
 	valid = true
 	for offset < len(s) && units < n {
 		if s[offset] < utf8.RuneSelf {
@@ -51,7 +61,7 @@ func codeUnitBoundary(s string, n int) (offset int, split bool, valid bool) {
 
 // splitCodeUnits is (take n s, drop n s) with n clamped into [0, length].
 func splitCodeUnits(s string, n int) (before string, after string) {
-	if shortASCIIPrefix(s, n) {
+	if n == 0 || 0 < n && n <= len(s) && asciiThrough(s, n-1) {
 		return s[:n], s[n:]
 	}
 	offset, split, valid := codeUnitBoundary(s, n)
