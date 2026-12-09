@@ -129,3 +129,20 @@ func TestHashNumberOfWholeNumbersIsTheNumber(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeCharKeysHashByTheirCode(t *testing.T) {
+	keys := []rune{'z', 'a', 'b', '日', 'A'}
+	native := NativeEmpty[rune, int]()
+	generic := Empty[rune, int]()
+	for index, key := range keys {
+		native = NativeInsert(nil, nil, key, index, native)
+		generic = Insert(func(a rune, b rune) bool { return a == b }, func(k rune) int { return int(k) }, key, index, generic)
+	}
+	got := NativeToArrayBy(runePair, native)
+	want := ToArrayBy(runePair, generic)
+	if !slices.Equal(got, want) {
+		t.Fatalf("native %v, trie %v", got, want)
+	}
+}
+
+func runePair(k rune, v int) [2]int { return [2]int{int(k), v} }

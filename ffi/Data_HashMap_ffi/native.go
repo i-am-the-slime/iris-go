@@ -8,7 +8,7 @@ import (
 
 // Key is the Go type of an Int, Char or String key, which Go's `==` compares the way the key's
 // Eq instance does.
-type Key interface{ int | string }
+type Key interface{ int | rune | string }
 
 // Native is Data.HashMap's `HashMap k v` for an Int, Char or String key: a Go map, read with one
 // hash probe. A map is never written once anything else can hold it, so every version stays
@@ -40,8 +40,12 @@ func equalKeys[K Key](a K, b K) bool {
 }
 
 func hashKey[K Key](key K) int {
-	if text, ok := any(key).(string); ok {
-		return HashString(text)
+	switch key := any(key).(type) {
+	case string:
+		return HashString(key)
+	case rune:
+		// Hashable Char is fromEnum, the character code.
+		return int(key)
 	}
 	return any(key).(int)
 }
