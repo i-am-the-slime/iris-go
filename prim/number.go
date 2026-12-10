@@ -83,7 +83,12 @@ func NumberRemainder(n float64, m float64) float64 {
 // branch. The fraction is exact except for tiny negative inputs, where n+1
 // can round up to 1, hence the min. The result takes the input's sign, which
 // only a zero result can lack. Infinities would make the fraction NaN.
+// The conversion rounds n first: inlined where n is a product, Go could
+// otherwise fuse it with the subtraction, and Math.round(100.1 * 100) would
+// take the floor of the exact product's fraction, a hair below 0, and be
+// 10009.
 func NumberRound(n float64) float64 {
+	n = float64(n)
 	if math.IsInf(n, 0) {
 		return n
 	}

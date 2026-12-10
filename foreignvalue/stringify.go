@@ -44,6 +44,8 @@ func (w *jsonWriter) value(value any) bool {
 	switch v := value.(type) {
 	case nil:
 		w.out = append(w.out, "null"...)
+	case struct{}:
+		return false
 	case bool:
 		w.out = strconv.AppendBool(w.out, v)
 	case float64:

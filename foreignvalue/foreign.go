@@ -3,7 +3,7 @@
 //
 // A `Foreign` is a Go `any` holding a value in its own Go representation:
 //
-//   - nil for null and Undefined for undefined;
+//   - nil for null and Undefined for undefined, as is Unit's struct{}{};
 //   - bool, float64, int (an Int) or int32 for numbers, and string, which is also how
 //     a Char enters (a string of one code unit, as in JavaScript);
 //   - *big.Int for a BigInt;
@@ -18,6 +18,7 @@
 package foreignvalue
 
 import (
+	"math"
 	"strconv"
 	"strings"
 
@@ -96,9 +97,16 @@ func Char(value any) rune {
 	return prim.CharAt(0, value.(string))
 }
 
+// isUndefined tells whether a Foreign is undefined: Undefined, or Unit's value, which is
+// undefined in JavaScript.
 func isUndefined(value any) bool {
-	text, ok := value.(string)
-	return ok && text == undefinedText
+	switch v := value.(type) {
+	case string:
+		return v == undefinedText
+	case struct{}:
+		return true
+	}
+	return false
 }
 
 // TypeOf implements Foreign.typeOf (JS `typeof`).
@@ -106,6 +114,8 @@ func TypeOf(value any) string {
 	switch v := value.(type) {
 	case nil:
 		return "object"
+	case struct{}:
+		return "undefined"
 	case bool:
 		return "boolean"
 	case int, int32, float64:
@@ -129,6 +139,8 @@ func TagOf(value any) string {
 	switch v := value.(type) {
 	case nil:
 		return "Null"
+	case struct{}:
+		return "Undefined"
 	case bool:
 		return "Boolean"
 	case int, int32, float64:
@@ -303,31 +315,54 @@ func arrayIndex[K any](key K) (int, bool) {
 }
 
 // fieldReaders holds, for each data type the program registered, a function
-// that reports the fields of a value of that type.
-var fieldReaders []func(any) ([]any, bool)
+// that reports the constructor name, when the program registered it, and the
+// fields of a value of that type.
+var fieldReaders []func(any) (string, []any, bool)
 
 // DataFields registers how JavaScript sees a value of the data type T that
 // reaches a Foreign: an object whose properties value0, value1, … are the
 // fields `fields` returns, those of the value's constructor. Generated code
 // calls it once for each such data type, before main runs.
 func DataFields[T any](fields func(T) []any) struct{} {
-	fieldReaders = append(fieldReaders, func(value any) ([]any, bool) {
+	fieldReaders = append(fieldReaders, func(value any) (string, []any, bool) {
 		typed, ok := value.(T)
 		if !ok {
-			return nil, false
+			return "", nil, false
 		}
-		return fields(typed), true
+		return "", fields(typed), true
+	})
+	return struct{}{}
+}
+
+// DataConstructorFields is DataFields for a program that also prints such a
+// value as console.log does, `Just { value0: 1 }`: `fields` returns the name of
+// the value's constructor first, then its fields.
+func DataConstructorFields[T any](fields func(T) []any) struct{} {
+	fieldReaders = append(fieldReaders, func(value any) (string, []any, bool) {
+		typed, ok := value.(T)
+		if !ok {
+			return "", nil, false
+		}
+		named := fields(typed)
+		return named[0].(string), named[1:], true
 	})
 	return struct{}{}
 }
 
 func dataFields(value any) ([]any, bool) {
+	_, fields, ok := dataConstructor(value)
+	return fields, ok
+}
+
+// dataConstructor is the constructor name, when the program registered it, and
+// the fields of a value of a registered data type.
+func dataConstructor(value any) (string, []any, bool) {
 	for _, read := range fieldReaders {
-		if fields, ok := read(value); ok {
-			return fields, true
+		if name, fields, ok := read(value); ok {
+			return name, fields, true
 		}
 	}
-	return nil, false
+	return "", nil, false
 }
 
 // ShowErrors shows the NonEmptyList of errors a Yoga.JSON read fails with, as
@@ -383,4 +418,21 @@ func indices(count int) []string {
 		keys[i] = strconv.Itoa(i)
 	}
 	return keys
+}
+
+// GetProperty implements untagged-union's Untagged.TypeCheck.getProperty, `value[name]`.
+func GetProperty(name string, value any) any {
+	return property(value, name)
+}
+
+// IsInt implements untagged-union's Untagged.TypeCheck.isInt, `typeof value == "number" &&
+// (value | 0) === value`: an Int, or a Number that is a whole 32-bit integer.
+func IsInt(value any) bool {
+	switch number := value.(type) {
+	case int, int32:
+		return true
+	case float64:
+		return number == math.Trunc(number) && number >= math.MinInt32 && number <= math.MaxInt32
+	}
+	return false
 }

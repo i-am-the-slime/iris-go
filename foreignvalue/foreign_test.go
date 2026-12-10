@@ -105,8 +105,12 @@ func TestEveryArrayAndFunctionShapeIsRecognised(t *testing.T) {
 	if TagOf(nil) != "Null" || TypeOf(nil) != "object" || TagOf(Undefined) != "Undefined" || TypeOf(Undefined) != "undefined" {
 		t.Errorf("null and undefined")
 	}
-	if TypeOf(struct{}{}) != "object" || UnsafeStringify(struct{}{}) != "{}" {
+	unregistered := struct{ field int }{}
+	if TypeOf(unregistered) != "object" || UnsafeStringify(unregistered) != "{}" {
 		t.Errorf("an unregistered Go value is an object without properties")
+	}
+	if TypeOf(struct{}{}) != "undefined" || TagOf(struct{}{}) != "Undefined" || !IsUndefined(struct{}{}) || UnsafeStringify(struct{}{}) != Undefined {
+		t.Errorf("Unit is undefined")
 	}
 }
 

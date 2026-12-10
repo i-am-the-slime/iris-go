@@ -354,3 +354,15 @@ func BenchmarkNumberToPrecision(b *testing.B) {
 		NumberToPrecision(6, float64(i)*1.1)
 	}
 }
+
+// scale is opaque to the compiler, so 100.1 * scale(100) is computed at run time, where Go may
+// fuse the product into NumberRound's subtraction once it is inlined.
+//
+//go:noinline
+func scale(n float64) float64 { return n }
+
+func TestNumberRoundOfAProductRoundsTheProductFirst(t *testing.T) {
+	if got := NumberRound(100.1 * scale(100)); got != 10010 {
+		t.Errorf("Math.round(100.1 * 100) is 10010, got %v", got)
+	}
+}
