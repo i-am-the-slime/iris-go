@@ -67,6 +67,11 @@ func TestTheDFAsFindWhatRegexpFindsWithAssertionsCaseFoldingAndCharactersBeyondA
 		if got, want := program.FindAllStringSubmatchIndex(text, -1), backtracker.FindAllStringSubmatchIndex(text, -1); !reflect.DeepEqual(got, want) {
 			t.Fatalf("FindAllStringSubmatchIndex(%q, %q) = %v, the backtracker finds %v", pattern, text, got, want)
 		}
+		withWords, wordsBacktracker := newProgramWithWords(regexp.MustCompile(pattern), pattern, true), newProgramWithWords(regexp.MustCompile(pattern), pattern, true)
+		wordsBacktracker.forward, wordsBacktracker.backward = nil, nil
+		if got, want := withWords.FindAllStringSubmatchIndex(text, -1), wordsBacktracker.FindAllStringSubmatchIndex(text, -1); !reflect.DeepEqual(got, want) {
+			t.Fatalf("FindAllStringSubmatchIndex(%q, %q) with the long s and the Kelvin sign for word characters = %v, the backtracker finds %v", pattern, text, got, want)
+		}
 	}
 	if withDFAs < 5000 {
 		t.Fatalf("only %d of the patterns have dfas", withDFAs)

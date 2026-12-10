@@ -108,7 +108,7 @@ func (p *program) walkGroups(s string, start int, end int, caps []int) bool {
 		case syntax.InstNop:
 			pc = inst.out
 		case syntax.InstEmptyWidth:
-			if syntax.EmptyOp(inst.arg)&^context(s, pos) != 0 {
+			if syntax.EmptyOp(inst.arg)&^p.context(s, pos) != 0 {
 				return false
 			}
 			pc = inst.out

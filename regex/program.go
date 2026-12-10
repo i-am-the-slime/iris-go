@@ -1,6 +1,7 @@
 package regex
 
 import (
+	"math"
 	"regexp"
 	"regexp/syntax"
 	"slices"
@@ -40,6 +41,9 @@ type program struct {
 	forward    *dfa
 	backward   *dfa
 	wholeGroup bool
+	// caseWords is whether `\b` and `\B` take the long s and the Kelvin sign
+	// for word characters (newProgramWithWords).
+	caseWords bool
 	// looksAhead is whether an assertion looks at the character after a
 	// position, which a match's end then needs too.
 	looksAhead bool
@@ -72,6 +76,14 @@ func (set *asciiSet) has(c byte) bool {
 var maxVisitedBits = 1 << 23
 
 func newProgram(fallback *regexp.Regexp, expression string) *program {
+	return newProgramWithWords(fallback, expression, false)
+}
+
+// newProgramWithWords is newProgram for a pattern whose word characters, for
+// `\b` and `\B`, include the long s and the Kelvin sign, as they do in
+// JavaScript under the u and i flags. regexp knows only ASCII ones, so such a
+// program never leaves a search to it (window, matchAt).
+func newProgramWithWords(fallback *regexp.Regexp, expression string, caseWords bool) *program {
 	parsed, err := syntax.Parse(expression, syntax.Perl)
 	if err != nil {
 		return nil
@@ -87,6 +99,10 @@ func newProgram(fallback *regexp.Regexp, expression string) *program {
 		start:        uint32(compiled.Start),
 		condition:    compiled.StartCond(),
 		numberOfCaps: compiled.NumCap,
+	}
+	for _, inst := range compiled.Inst {
+		boundaries := syntax.EmptyWordBoundary | syntax.EmptyNoWordBoundary
+		p.caseWords = p.caseWords || caseWords && inst.Op == syntax.InstEmptyWidth && syntax.EmptyOp(inst.Arg)&boundaries != 0
 	}
 	for pc := range compiled.Inst {
 		inst := &compiled.Inst[pc]
@@ -205,8 +221,12 @@ func (p *program) SubexpNames() []string       { return p.fallback.SubexpNames()
 func (p *program) SubexpIndex(name string) int { return p.fallback.SubexpIndex(name) }
 
 // window is how many positions the backtracker's bits mark at once: a string
-// that has more is searched with the window moved along it (search).
+// that has more is searched with the window moved along it (search). A
+// program with caseWords marks the whole string at once.
 func (p *program) window() int {
+	if p.caseWords {
+		return math.MaxInt / 2
+	}
 	return max(1, maxVisitedBits/len(p.instructions)-1)
 }
 
@@ -535,7 +555,7 @@ func (p *program) backtrack(st *state, s string, startPos int) bool {
 			pc = inst.out
 			goto checkAndLoop
 		case syntax.InstEmptyWidth:
-			if syntax.EmptyOp(inst.arg)&^context(s, pos) != 0 {
+			if syntax.EmptyOp(inst.arg)&^p.context(s, pos) != 0 {
 				continue
 			}
 			pc = inst.out
@@ -569,6 +589,33 @@ func step(s string, pos int) (rune, int) {
 		return rune(c), 1
 	}
 	return utf8.DecodeRuneInString(s[pos:])
+}
+
+// context is the context of the assertions at pos: syntax.EmptyOpContext of the
+// characters around it, with the program's word characters.
+func (p *program) context(s string, pos int) syntax.EmptyOp {
+	if !p.caseWords {
+		return context(s, pos)
+	}
+	before, after := endOfText, endOfText
+	if pos > 0 {
+		before, _ = utf8.DecodeLastRuneInString(s[:pos])
+	}
+	if pos < len(s) {
+		after, _ = utf8.DecodeRuneInString(s[pos:])
+	}
+	context := syntax.EmptyOpContext(before, after) &^ (syntax.EmptyWordBoundary | syntax.EmptyNoWordBoundary)
+	if isCaseWord(before) != isCaseWord(after) {
+		return context | syntax.EmptyWordBoundary
+	}
+	return context | syntax.EmptyNoWordBoundary
+}
+
+// isCaseWord is whether r is a word character of JavaScript's under the u
+// and i flags: an ASCII one, the long s or the Kelvin sign, which fold to s
+// and k.
+func isCaseWord(r rune) bool {
+	return syntax.IsWordChar(r) || r == '\u017f' || r == '\u212a'
 }
 
 func context(s string, pos int) syntax.EmptyOp {
@@ -624,7 +671,7 @@ func decodedContext(s string, pos int) syntax.EmptyOp {
 // that is not anchored a backward one, without which neither runs.
 func (p *program) addDFAs(simplified *syntax.Regexp, compiled *syntax.Prog) {
 	anchored := p.condition&syntax.EmptyBeginText != 0
-	forward := newDFA(compiled, dfaMode{unanchored: !anchored})
+	forward := newDFA(compiled, dfaMode{unanchored: !anchored, caseWords: p.caseWords})
 	if forward == nil {
 		return
 	}
@@ -633,7 +680,7 @@ func (p *program) addDFAs(simplified *syntax.Regexp, compiled *syntax.Prog) {
 		if err != nil {
 			return
 		}
-		p.backward = newDFA(reversedProgram, dfaMode{longest: true})
+		p.backward = newDFA(reversedProgram, dfaMode{longest: true, caseWords: p.caseWords})
 		if p.backward == nil {
 			return
 		}
@@ -712,4 +759,26 @@ func (p *program) searchByDFA(s string, pos int, caps int, found []int) ([]int, 
 		found = append(found, -1)
 	}
 	return found, true
+}
+
+// matchAt is the match that starts exactly at byte offset at, seen in the
+// context of the character before it, as exec.go's matchAt finds it with
+// regexp, for a program with caseWords, which regexp cannot run.
+func (p *program) matchAt(s string, at int) []int {
+	if p.condition == ^syntax.EmptyOp(0) || p.condition&syntax.EmptyBeginText != 0 && at != 0 {
+		return nil
+	}
+	st := p.state(at, min(len(s), at+p.window()-1), p.numberOfCaps)
+	defer p.release(st)
+	if len(st.caps) > 0 {
+		st.caps[0] = at
+	}
+	if !p.backtrack(st, s, at) {
+		return nil
+	}
+	match := slices.Clone(st.matchCap)
+	for range p.padded(p.numberOfCaps) - len(match) {
+		match = append(match, -1)
+	}
+	return match
 }

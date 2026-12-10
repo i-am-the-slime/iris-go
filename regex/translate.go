@@ -29,7 +29,7 @@ const noCharacter = `[^\x{0}-\x{10FFFF}]`
 // lookaround assertions are rejected.
 func translate(source string, unicode bool, dotAll bool, caseInsensitive string) (string, error) {
 	groups, named := countGroups(source)
-	t := &translator{source: source, unicode: unicode, dotAll: dotAll, groups: groups, named: named, caseInsensitive: caseInsensitive}
+	t := &translator{source: source, unicode: unicode, dotAll: dotAll, groups: groups, named: named, caseInsensitive: caseInsensitive, jsFold: caseInsensitive != "" && !unicode}
 	if err := t.pattern(); err != nil {
 		return "", err
 	}
@@ -44,7 +44,10 @@ type translator struct {
 	groups          int
 	named           bool
 	caseInsensitive string
-	out             strings.Builder
+	// jsFold is whether the pattern folds case as the i flag does without u
+	// (casefold.go).
+	jsFold bool
+	out    strings.Builder
 }
 
 var errBackreference = errors.New("backreferences are not supported by Go's regular expressions (RE2)")
@@ -75,6 +78,9 @@ func (t *translator) pattern() error {
 			if err != nil {
 				return err
 			}
+			if t.jsFold {
+				atom = foldedAtom(atom)
+			}
 			t.out.WriteString(atom)
 		case '.':
 			if t.dotAll {
@@ -93,7 +99,11 @@ func (t *translator) pattern() error {
 				return err
 			}
 		default:
-			t.out.WriteRune(r)
+			if t.jsFold && foldsWithOthers(r) {
+				t.out.WriteString(foldedAtom(codePoint(r)))
+			} else {
+				t.out.WriteRune(r)
+			}
 		}
 	}
 	return nil
@@ -317,6 +327,9 @@ func (t *translator) class() (string, error) {
 		}
 		switch r := t.next(); r {
 		case ']':
+			if t.jsFold {
+				return foldedItems(items.String(), negated, notWhitespace)
+			}
 			return t.assembleClass(items.String(), negated, notWhitespace)
 		case '[':
 			items.WriteString(`\[`)

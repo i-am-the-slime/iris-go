@@ -43,6 +43,8 @@ type dfa struct {
 	matching []bool
 	// starts is the state a run begins in after each kind of character.
 	starts [numberOfKinds]int32
+	// caseWords takes the long s and the Kelvin sign for word characters.
+	caseWords bool
 }
 
 const (
@@ -76,13 +78,13 @@ func kindBits(kind int) syntax.EmptyOp {
 	return 0
 }
 
-func kindOf(r rune) int {
+func kindOf(r rune, caseWords bool) int {
 	switch {
 	case r == endOfText:
 		return kindStartOfText
 	case r == '\n':
 		return kindNewline
-	case syntax.IsWordChar(r):
+	case syntax.IsWordChar(r), caseWords && isCaseWord(r):
 		return kindWord
 	}
 	return kindOther
@@ -92,7 +94,7 @@ func kindOf(r rune) int {
 // endOfASCII.
 var asciiKinds = func() (kinds [utf8.RuneSelf + 1]uint8) {
 	for c := range utf8.RuneSelf {
-		kinds[c] = uint8(kindOf(rune(c)))
+		kinds[c] = uint8(kindOf(rune(c), false))
 	}
 	kinds[endOfASCII] = kindStartOfText
 	return kinds
@@ -100,14 +102,14 @@ var asciiKinds = func() (kinds [utf8.RuneSelf + 1]uint8) {
 
 // contextBetween is syntax.EmptyOpContext for a character before of which the
 // state knows the bits before, and the character after, endOfText included.
-func contextBetween(before syntax.EmptyOp, after rune) syntax.EmptyOp {
+func contextBetween(before syntax.EmptyOp, after rune, caseWords bool) syntax.EmptyOp {
 	context := before & (syntax.EmptyBeginText | syntax.EmptyBeginLine)
 	if after == endOfText {
 		context |= syntax.EmptyEndText | syntax.EmptyEndLine
 	} else if after == '\n' {
 		context |= syntax.EmptyEndLine
 	}
-	if (before&wordBefore != 0) != syntax.IsWordChar(after) {
+	if (before&wordBefore != 0) != (syntax.IsWordChar(after) || caseWords && isCaseWord(after)) {
 		context |= syntax.EmptyWordBoundary
 	} else {
 		context |= syntax.EmptyNoWordBoundary
@@ -120,6 +122,8 @@ type dfaMode struct {
 	longest bool
 	// unanchored starts the pattern again at every character.
 	unanchored bool
+	// caseWords takes the long s and the Kelvin sign for word characters.
+	caseWords bool
 }
 
 type dfaState struct {
@@ -167,7 +171,7 @@ func newDFA(program *syntax.Prog, mode dfaMode) *dfa {
 	if slices.ContainsFunc(program.Inst, func(inst syntax.Inst) bool { return inst.Op == syntax.InstAltMatch }) {
 		return nil
 	}
-	builder := &dfaBuilder{program: program, mode: mode, built: &dfa{}, ids: map[string]int32{}}
+	builder := &dfaBuilder{program: program, mode: mode, built: &dfa{caseWords: mode.caseWords}, ids: map[string]int32{}}
 	if !builder.classify() {
 		return nil
 	}
@@ -207,7 +211,7 @@ func (b *dfaBuilder) classify() bool {
 				signature.WriteByte('0')
 			}
 		}
-		if asksWord && syntax.IsWordChar(c) {
+		if asksWord && kindOf(c, b.mode.caseWords) == kindWord {
 			signature.WriteByte('w')
 		}
 		if asksNewline && c == '\n' {
@@ -253,6 +257,9 @@ func (b *dfaBuilder) classify() bool {
 // character that case folds to a literal's.
 func (b *dfaBuilder) runsAboveASCII() []rune {
 	firsts := []rune{utf8.RuneSelf}
+	if b.mode.caseWords {
+		firsts = append(firsts, '\u017f', '\u017f'+1, '\u212a', '\u212a'+1)
+	}
 	bound := func(lo rune, hi rune) {
 		firsts = append(firsts, max(lo, utf8.RuneSelf))
 		if hi < unicode.MaxRune {
@@ -313,7 +320,7 @@ func (b *dfaBuilder) add(state dfaState) int32 {
 // between the two decides its assertions, a match its instructions reach
 // ends before c, and the instructions that read c lead on.
 func (b *dfaBuilder) step(state dfaState, c rune) dfaState {
-	context := contextBetween(state.before, c)
+	context := contextBetween(state.before, c, b.mode.caseWords)
 	var reached []uint32
 	matching := false
 	seen := make([]bool, len(b.program.Inst))
@@ -352,7 +359,7 @@ func (b *dfaBuilder) step(state dfaState, c rune) dfaState {
 	if b.mode.unanchored && !matched && c != endOfText {
 		reached = append(reached, uint32(b.program.Start))
 	}
-	next := b.gather(reached, kindOf(c), matched)
+	next := b.gather(reached, kindOf(c, b.mode.caseWords), matched)
 	next.matching = matching
 	if len(next.pending) == 0 && !matching {
 		return dfaState{}
@@ -521,6 +528,10 @@ func (d *dfa) kindBefore(s string, pos int) int {
 	if c := s[pos-1]; c < utf8.RuneSelf {
 		return int(asciiKinds[c])
 	}
+	if d.caseWords {
+		r, _ := utf8.DecodeLastRuneInString(s[:pos])
+		return kindOf(r, true)
+	}
 	return kindOther
 }
 
@@ -532,6 +543,10 @@ func (d *dfa) kindAfter(s string, pos int) int {
 	}
 	if c := s[pos]; c < utf8.RuneSelf {
 		return int(asciiKinds[c])
+	}
+	if d.caseWords {
+		r, _ := utf8.DecodeRuneInString(s[pos:])
+		return kindOf(r, true)
 	}
 	return kindOther
 }

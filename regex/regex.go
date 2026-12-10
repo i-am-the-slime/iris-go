@@ -107,7 +107,8 @@ func compile(source string, flags string) (*Regex, error) {
 		return nil, syntaxError(source, flags, strings.TrimPrefix(err.Error(), "error parsing regexp: "))
 	}
 	rx.pattern = pattern
-	if program := newProgram(pattern, rx.modes+rx.body); program != nil {
+	caseWords := rx.unicode && strings.Contains(flags, "i")
+	if program := newProgramWithWords(pattern, rx.modes+rx.body, caseWords); program != nil {
 		rx.pattern = program
 	}
 	rx.matchesEmpty = mayMatchEmpty(rx.modes + rx.body)
@@ -163,10 +164,11 @@ func syntaxError(source string, flags string, reason string) error {
 }
 
 // modePrefix carries the flags RE2 implements itself; dotAll is translated
-// into each `.` instead.
+// into each `.` instead, and so is i without u, which folds case its own way
+// (casefold.go).
 func modePrefix(flags string) string {
 	modes := ""
-	if strings.Contains(flags, "i") {
+	if strings.Contains(flags, "i") && strings.Contains(flags, "u") {
 		modes += "i"
 	}
 	if strings.Contains(flags, "m") {

@@ -114,6 +114,9 @@ func (rx *Regex) matchAt(s string, at int) []int {
 	if rx.backtracking != nil {
 		return rx.backtracking.matchAt(s, at)
 	}
+	if program, compiled := rx.pattern.(*program); compiled && program.caseWords {
+		return program.matchAt(s, at)
+	}
 	anchored := rx.anchoredPatterns()
 	if at == 0 {
 		return anchored.atStart.FindStringSubmatchIndex(s)
