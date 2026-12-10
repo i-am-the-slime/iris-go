@@ -32,6 +32,13 @@ type bigInt interface {
 	ProbablyPrime(n int) bool
 }
 
+// date is a JavaScript Date (jsdate.JSDate), recognised by its method so that this package does
+// not depend on it: its tag is "Date", and JSON.stringify writes its toJSON, the ISO string, or
+// null for an invalid Date.
+type date interface {
+	ToJSON() (string, bool)
+}
+
 // undefinedText is the string that stands for JS undefined.
 const undefinedText = "\x00<undefined>\x00"
 
@@ -128,6 +135,8 @@ func TagOf(value any) string {
 		return "Number"
 	case bigInt:
 		return "BigInt"
+	case date:
+		return "Date"
 	case string:
 		if isUndefined(v) {
 			return "Undefined"

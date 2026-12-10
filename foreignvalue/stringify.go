@@ -61,6 +61,12 @@ func (w *jsonWriter) value(value any) bool {
 		w.out = append(w.out, '"')
 		w.out = v.Append(w.out, 10)
 		w.out = append(w.out, '"')
+	case date:
+		if iso, valid := v.ToJSON(); valid {
+			w.out = appendJSONString(w.out, iso)
+		} else {
+			w.out = append(w.out, "null"...)
+		}
 	case []any:
 		w.anyArray(v)
 	case objectTable:
