@@ -198,10 +198,8 @@ func FiberFieldsResults[A any, F exception.Failure, O any](
 func DelayDirect(_ any, milliseconds float64) {
 	f := current
 	op := &asyncOp{keepAlive: true}
-	timer := time.AfterFunc(time.Duration(milliseconds*float64(time.Millisecond)), func() {
-		op.complete(nil)
-	})
-	f.await(op, func() { timer.Stop() })
+	t := schedule(op, time.Duration(milliseconds*float64(time.Millisecond)))
+	f.await(op, func() { unschedule(t) })
 }
 
 // GeneralBracketDirect implements Effect.Aff.generalBracket, with the
@@ -272,7 +270,7 @@ func ParApplyDirect[A, B any](functions func() func(A) B, values func() A) B {
 	f := current
 	left := newFiber(functions, nil)
 	right := newFiber(values, nil)
-	op := &asyncOp{}
+	op := &asyncOp{inline: true}
 	remaining := 2
 	settled := func(result outcome) {
 		if result.failure != nil {
@@ -287,7 +285,7 @@ func ParApplyDirect[A, B any](functions func() func(A) B, values func() A) B {
 	left.onComplete(settled, false)
 	right.onComplete(settled, false)
 	children := []*fiber{left, right}
-	startAll(children)
+	startAll(children, op)
 	result := f.await(op, func() { killAll(f, children, *f.interrupt) })
 	if failed, ok := result.(outcome); ok {
 		killAll(f, children, *failed.failure)
@@ -302,7 +300,7 @@ func ParApplyDirect[A, B any](functions func() func(A) B, values func() A) B {
 func ParAltDirect[A any](first func() A, second func() A) A {
 	f := current
 	children := []*fiber{newFiber(first, nil), newFiber(second, nil)}
-	op := &asyncOp{}
+	op := &asyncOp{inline: true}
 	failures := 0
 	for _, child := range children {
 		child.onComplete(func(result outcome) {
@@ -316,7 +314,7 @@ func ParAltDirect[A any](first func() A, second func() A) A {
 			}
 		}, false)
 	}
-	startAll(children)
+	startAll(children, op)
 	result := f.await(op, func() { killAll(f, children, *f.interrupt) }).(outcome)
 	killAll(f, children, exception.Error{Message: "Alt: early exit"})
 	if result.failure != nil {
@@ -379,10 +377,11 @@ func RunHere[A any](action func() A) A {
 	eventloop.Activate()
 	eventloop.Busy()
 	eventloop.Acquire()
+	draining = true
 	result := f.runBody()
 	f.finish(result)
 	eventloop.Idle()
-	eventloop.Release()
+	f.giveUp()
 	eventloop.Deactivate()
 	if result.failure != nil {
 		panic(*result.failure)

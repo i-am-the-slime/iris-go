@@ -13,19 +13,26 @@
 // lets go of it only while it blocks: delay sleeps, makeAff waits for its
 // callback, a join for the fiber's end. Starting a fiber lends it the lock
 // until it first blocks, as forkAff and launchAff run the fiber
-// synchronously in JavaScript; after that, which runnable fiber goes next is
-// up to Go's scheduler. So a fiber's failure that no join observes crashes
-// the program only once every fiber has gone as far as it can, and not when
-// a kill observed it by then, as a killed parallel branch's failure must not
-// (see finish). A `ParAff a` has the same representation as `Aff a`
-// (`parallel` is unsafeCoerce): its combinators run their operands as child
-// fibers.
+// synchronously in JavaScript; after that, Aff.js's scheduler decides which
+// fiber goes next: one run queue in the order steps complete, and timers in
+// the order they expire (see scheduler.go and timers.go). A fiber's failure
+// that no join observes crashes the program only once every fiber has gone
+// as far as it can, and not when a kill observed it by then, as a killed
+// parallel branch's failure must not (see finish). A `ParAff a` has the
+// same representation as `Aff a` (`parallel` is unsafeCoerce): its
+// combinators run their operands as child fibers.
 package aff
 
 import "github.com/i-am-the-slime/iris-go/exception"
 
-func startAll(children []*fiber) {
+// startAll starts the operands in order, as runPar does, until the combinator
+// has its outcome: an operand that decided it synchronously killed the ones
+// after it before they started.
+func startAll(children []*fiber, op *asyncOp) {
 	for _, child := range children {
+		if op.state != pending {
+			return
+		}
 		if !child.done {
 			child.start()
 		}

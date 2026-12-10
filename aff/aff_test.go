@@ -341,7 +341,9 @@ func TestTraverseParArrayRunsElementsConcurrentlyInSourceOrder(t *testing.T) {
 	}
 }
 
-func TestLaunchReturnsOnceTheFiberFirstSuspends(t *testing.T) {
+// As in Aff.js, launch drains the run queue before it returns: a join of a fiber that already
+// finished goes on before the code after launch.
+func TestLaunchReturnsOnceTheRunQueueIsDrained(t *testing.T) {
 	log := &trace{}
 	launch(func() int {
 		log.add("parent")
@@ -351,9 +353,11 @@ func TestLaunchReturnsOnceTheFiberFirstSuspends(t *testing.T) {
 	})
 	log.add("main")
 	eventloop.Await()
-	expect(t, log, "parent,main,joined 1")
+	expect(t, log, "parent,joined 1,main")
 }
 
+// A child that joins a finished fiber is queued: its parent goes on first, and the child resumes
+// in the same drain, before launch returns.
 func TestForkRunsTheChildUntilItsFirstAsynchronousStep(t *testing.T) {
 	log := &trace{}
 	launch(func() int {
@@ -368,7 +372,7 @@ func TestForkRunsTheChildUntilItsFirstAsynchronousStep(t *testing.T) {
 	})
 	log.add("main")
 	eventloop.Await()
-	expect(t, log, "child,parent,main,child joined")
+	expect(t, log, "child,parent,child joined,main")
 }
 
 func TestTheProgramEndsWhileAFiberWaitsForWhatNothingPendingCompletes(t *testing.T) {

@@ -8,8 +8,9 @@
 // it blocks (a delay, a makeAff callback, a join, an AVar), and Go code on a
 // goroutine of its own takes it with Turn, as Go.IO's liftEffect does. So two
 // fibers never run PureScript code at the same time, and a Ref they share
-// needs no lock of its own. Which of several runnable fibers runs first is up
-// to Go's scheduler, not JavaScript's queue.
+// needs no lock of its own. Which of several runnable fibers runs first is
+// decided by aff's run queue, as by Aff.js's scheduler; which of several
+// goroutines that wait for the lock gets it first is up to Go.
 //
 // Go.IO threads are real threads: their own PureScript code does not take the
 // lock, only their liftEffect does. A Ref an IO thread touches outside
@@ -95,6 +96,14 @@ func Received() {
 // the lock.
 func HeldHere() bool {
 	return !serialized || !tracksHolder || holder.Load() == goroutine()
+}
+
+// HeldHereKnown is whether the calling goroutine is known to hold the global
+// lock: false where the holder is not tracked, so that code that may run on
+// any goroutine, such as the completion of a makeAff callback, takes the safe
+// way there.
+func HeldHereKnown() bool {
+	return serialized && tracksHolder && holder.Load() == goroutine()
 }
 
 // Unlocked runs a call that blocks for as long as it takes (it waits for a

@@ -1,8 +1,6 @@
 package aff
 
 import (
-	"sync"
-
 	"github.com/i-am-the-slime/iris-go/eventloop"
 	"github.com/i-am-the-slime/iris-go/exception"
 )
@@ -13,17 +11,19 @@ func init() {
 }
 
 // letGoForCall lets go of the global lock around a blocking call
-// (eventloop.Unlocked) as a fiber does when it blocks: a fiber still on its
-// starter's lent lock hands it back, so the starter goes on as it would at
-// the fiber's first asynchronous step. Taking the lock back makes the caller's
-// fiber the running one again.
+// (eventloop.Unlocked) as a fiber does when it blocks: a fiber on a lent lock
+// hands it back, so its starter or its drain goes on as at the fiber's next
+// asynchronous step, and a fiber that holds the lock itself finishes the drain
+// it runs in first. Taking the lock back makes the caller's fiber the running
+// one again, in a drain of its own.
 func letGoForCall() (takeBack func()) {
 	f := current
+	if !draining {
+		f = nil
+	}
 	if f != nil {
 		eventloop.Idle()
-	}
-	if f != nil && f.lender != nil {
-		f.letGo()
+		f.giveUp()
 	} else {
 		eventloop.Release()
 	}
@@ -33,6 +33,9 @@ func letGoForCall() (takeBack func()) {
 		}
 		eventloop.Acquire()
 		current = f
+		if f != nil {
+			draining = true
+		}
 	}
 }
 
@@ -66,9 +69,19 @@ type fiber struct {
 	// lock.
 	blocked *asyncOp
 	body    func() any
-	// lender is the goroutine that started the fiber and waits, holding the
-	// lock for it, until the fiber first blocks or finishes.
+	// lender is the goroutine that handed the fiber the lock and waits for
+	// it back: its starter, until the fiber first blocks or finishes, or the
+	// drain or the kill that resumed it, until it blocks again. A fiber
+	// without one holds the lock itself (RunHere, or after a blocking call)
+	// and lets go of it once its drain is done.
 	lender chan struct{}
+	// lentByDrain is whether the lender is a drain of the run queue, which
+	// resumes the queue's first fiber as soon as it has the lock back.
+	lentByDrain bool
+	// resume is where a parked fiber waits for the lock.
+	resume chan struct{}
+	// back is where the fiber waits for the lock it lent.
+	back chan struct{}
 	// supervisor collects the fibers this fiber forks, for `supervise`.
 	supervisor *supervisor
 	// unreported is whether the fiber failed with nobody to observe the
@@ -95,9 +108,11 @@ func (f *fiber) checkInterrupt() {
 
 // start runs a fiber's first steps now, on a goroutine of its own, and
 // returns when it first blocks or finishes: the synchronous call of forkAff
-// and launchAff in JavaScript. A goroutine that does not hold the global
-// lock, such as a Go.IO thread's, takes it for the start and lets go of it
-// afterwards.
+// and launchAff in JavaScript. Outside a drain, the start is the first step
+// of a new one, as Aff.js's `run` enqueues the fiber when its scheduler is
+// not draining: everything the fiber's steps resume runs before start
+// returns. A goroutine that does not hold the global lock, such as a Go.IO
+// thread's, takes it for the start and lets go of it afterwards.
 func (f *fiber) start() {
 	if f.started {
 		return
@@ -118,16 +133,28 @@ func (f *fiber) startWithoutTheLock() {
 }
 
 func (f *fiber) startHoldingTheLock() {
-	self := current
 	f.started = true
-	back := make(chan struct{})
-	f.lender = back
 	eventloop.Activate()
 	eventloop.Busy()
+	if draining {
+		self := current
+		back := backChannel(self)
+		f.lender, f.lentByDrain = back, false
+		go f.main()
+		<-back
+		eventloop.Received()
+		current = self
+		return
+	}
+	back := make(chan struct{}, 1)
+	draining = true
+	f.lender, f.lentByDrain = back, true
 	go f.main()
 	<-back
 	eventloop.Received()
-	current = self
+	current = nil
+	drainWith(back)
+	draining = false
 }
 
 func (f *fiber) main() {
@@ -136,7 +163,7 @@ func (f *fiber) main() {
 	f.finish(result)
 	eventloop.Deactivate()
 	eventloop.Idle()
-	f.letGo()
+	f.giveUp()
 }
 
 func (f *fiber) runBody() (result outcome) {
@@ -160,26 +187,13 @@ func (f *fiber) runBody() (result outcome) {
 	return outcome{value: f.body()}
 }
 
-// letGo hands the lock back to the fiber's lender, the first time, and
-// releases it after that.
-func (f *fiber) letGo() {
-	if lender := f.lender; lender != nil {
-		f.lender = nil
-		eventloop.HandOver()
-		lender <- struct{}{}
-		return
-	}
-	eventloop.Release()
-}
-
 // finish records the result and runs the completion handlers in
 // registration order. A failure no joiner observes crashes the program like
 // an uncaught JS exception, which `setTimeout` throws once Aff's scheduler
 // has drained: once every fiber has gone as far as it can, unless a join or
-// a kill observed it by then. A kill counts because which runnable fiber
-// goes next is up to Go's scheduler: a parallel branch can fail (its sibling
-// failed and killed the AVar it puts into) before the fiber that would have
-// killed it in JavaScript gets to, as yoga-om's ParOm does.
+// a kill observed it by then. A kill counts because a parallel branch can
+// fail (its sibling failed and killed the AVar it puts into) before the fiber
+// that kills it gets to, as yoga-om's ParOm does.
 func (f *fiber) finish(result outcome) {
 	f.done = true
 	f.result = result
@@ -239,7 +253,9 @@ func (f *fiber) onComplete(handler func(outcome), rethrow bool) func() {
 }
 
 // kill interrupts the fiber; `done` runs once it has finished unwinding. A
-// kill observes the failure of a fiber that already finished.
+// kill observes the failure of a fiber that already finished. As in Aff.js, a
+// fiber that waits for a step unwinds right away, before kill returns, even
+// when the step completed and the fiber waits in the run queue.
 func (f *fiber) kill(failure exception.Error, done func()) func() {
 	if f.done {
 		f.observe()
@@ -255,110 +271,12 @@ func (f *fiber) kill(failure exception.Error, done func()) func() {
 		f.finish(outcome{failure: f.interrupt})
 		return cancel
 	}
-	if f.blocked != nil && f.masked == 0 {
-		f.blocked.cancel()
+	if op := f.blocked; op != nil && f.masked == 0 && op.state != canceled {
+		op.runnable()
+		op.state = canceled
+		handTo(f, false)
 	}
 	return cancel
-}
-
-// asyncOp is one step a fiber may block on (makeAff, delay, a join). Any
-// goroutine may complete it; the first completion or cancellation wins.
-type asyncOp struct {
-	mu     sync.Mutex
-	state  opState
-	result any
-	wake   chan struct{}
-	// keepAlive is whether the program stays alive while the fiber waits,
-	// as for a timer.
-	keepAlive bool
-}
-
-type opState uint8
-
-const (
-	pending opState = iota
-	waiting
-	completed
-	canceled
-)
-
-// complete resolves the step from any goroutine.
-func (op *asyncOp) complete(result any) {
-	op.settle(completed, result)
-}
-
-// cancel abandons the step for a fiber that is killed while it waits.
-func (op *asyncOp) cancel() {
-	op.settle(canceled, nil)
-}
-
-func (op *asyncOp) settle(state opState, result any) {
-	op.mu.Lock()
-	if op.state == completed || op.state == canceled {
-		op.mu.Unlock()
-		return
-	}
-	waiter := op.state == waiting
-	op.state, op.result = state, result
-	op.mu.Unlock()
-	if waiter {
-		if !op.keepAlive {
-			eventloop.Activate()
-		}
-		eventloop.Busy()
-		close(op.wake)
-	}
-}
-
-// await blocks the fiber, without the lock, until `op` completes or the
-// fiber is killed. A killed fiber runs `onCancel` (a finalizer,
-// uninterruptible) and unwinds.
-//
-// A step that completed before the fiber had to block still ends the
-// synchronous start of a fiber, as a callback the registration calls in
-// JavaScript enqueues the resumption: the starter continues first.
-func (f *fiber) await(op *asyncOp, onCancel func()) any {
-	op.mu.Lock()
-	if op.state == pending {
-		op.state = waiting
-		op.wake = make(chan struct{})
-		op.mu.Unlock()
-		f.blocked = op
-		f.block(op)
-		f.blocked = nil
-		op.mu.Lock()
-	} else if f.lender != nil {
-		op.mu.Unlock()
-		f.letGo()
-		eventloop.Acquire()
-		current = f
-		op.mu.Lock()
-	}
-	wasCanceled := op.state == canceled
-	op.mu.Unlock()
-	if wasCanceled {
-		if onCancel != nil {
-			f.masked++
-			func() {
-				defer func() { f.masked-- }()
-				onCancel()
-			}()
-		}
-		panic(killSignal{})
-	}
-	f.checkInterrupt()
-	return op.result
-}
-
-func (f *fiber) block(op *asyncOp) {
-	if !op.keepAlive {
-		eventloop.Deactivate()
-	}
-	eventloop.Idle()
-	f.letGo()
-	<-op.wake
-	eventloop.Acquire()
-	current = f
 }
 
 // killAndWait interrupts `target` and waits, uninterruptibly, until it has
@@ -368,7 +286,7 @@ func (f *fiber) killAndWait(target *fiber, failure exception.Error) {
 		target.observe()
 		return
 	}
-	op := &asyncOp{}
+	op := &asyncOp{inline: true}
 	target.kill(failure, func() { op.complete(nil) })
 	f.masked++
 	defer func() { f.masked-- }()
