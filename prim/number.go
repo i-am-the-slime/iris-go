@@ -519,6 +519,14 @@ func requireDigitRange(method string, digits int, lowest int) {
 // after the decimal point, otherwise `count` significant digits. The result
 // is the kept digits and the decimal point position p (value 0.d × 10^p).
 func roundExact(n float64, count int, fixed bool) (string, int) {
+	if rounded, point, ok := roundCorrectly(n, count, fixed); ok {
+		return rounded, point
+	}
+	return roundExpansion(n, count, fixed)
+}
+
+// roundExpansion is roundExact from the exact decimal expansion.
+func roundExpansion(n float64, count int, fixed bool) (string, int) {
 	digits, point := exactDigits(n)
 	keep := count
 	if fixed {
@@ -551,6 +559,73 @@ func roundExact(n float64, count int, fixed bool) (string, int) {
 		return "0", point
 	}
 	return string(kept), point
+}
+
+// roundCorrectly is roundExact without the exact expansion, from strconv's
+// correctly rounded digits, where they are the same: strconv rounds a tie to
+// even and roundExact away from zero, so it gives up where the digit after
+// the kept ones could end the expansion, and where it cannot tell how long
+// the expansion is. Writing out the up to 767 digits of the expansion took
+// toFixed and toPrecision 650 ns a call.
+func roundCorrectly(n float64, count int, fixed bool) (string, int, bool) {
+	length, ok := exactLength(n)
+	if !ok {
+		return "", 0, false
+	}
+	shortest := strconv.FormatFloat(n, 'e', -1, 64)
+	exponent, _ := strconv.Atoi(shortest[strings.IndexByte(shortest, 'e')+1:])
+	point := exponent + 1
+	keep := count
+	if fixed {
+		keep = point + count
+	}
+	switch {
+	case keep <= 0 || keep+1 == length:
+		return "", 0, false
+	case keep >= length:
+		digits, _ := significantDigits(strconv.FormatFloat(n, 'e', length-1, 64))
+		return digits + strings.Repeat("0", keep-length), point, true
+	}
+	digits, roundedExponent := significantDigits(strconv.FormatFloat(n, 'e', keep-1, 64))
+	if roundedExponent > exponent {
+		point++
+		if fixed {
+			digits += "0"
+		}
+	}
+	return digits, point, true
+}
+
+// significantDigits takes `d.ddde±x` apart into its digits and exponent.
+func significantDigits(formatted string) (string, int) {
+	mantissa, exponent, _ := strings.Cut(formatted, "e")
+	e, _ := strconv.Atoi(exponent)
+	return strings.Replace(mantissa, ".", "", 1), e
+}
+
+// exactLength is how many significant digits the exact decimal expansion of
+// a positive finite float64 has, when it can be told cheaply.
+func exactLength(n float64) (int, bool) {
+	fraction, exponent := math.Frexp(n)
+	mantissa := uint64(math.Ldexp(fraction, 53))
+	exponent -= 53
+	zeros := bits.TrailingZeros64(mantissa)
+	mantissa >>= zeros
+	exponent += zeros
+	if exponent >= 0 {
+		if exponent+bits.Len64(mantissa) > 63 {
+			return 0, false
+		}
+		return len(strings.TrimRight(strconv.FormatUint(mantissa<<exponent, 10), "0")), true
+	}
+	// mantissa × 2^exponent is mantissa × 5^-exponent / 10^-exponent, whose
+	// digits are those of the odd mantissa × 5^-exponent, which ends in no 0.
+	magnitude := math.Log10(float64(mantissa)) + float64(-exponent)*math.Log10(5)
+	whole := math.Floor(magnitude)
+	if magnitude-whole < 1e-9 || whole+1-magnitude < 1e-9 {
+		return 0, false
+	}
+	return int(whole) + 1, true
 }
 
 // exactDigits is the exact decimal expansion of a positive finite float64

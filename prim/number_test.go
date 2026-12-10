@@ -2,6 +2,7 @@ package prim
 
 import (
 	"math"
+	"math/rand/v2"
 	"strconv"
 	"strings"
 	"testing"
@@ -305,5 +306,51 @@ func TestPlainDecimalsReadAsParseFloatDoes(t *testing.T) {
 		if math.Float64bits(n) != math.Float64bits(want) && !(math.IsNaN(n) && math.IsNaN(want)) {
 			t.Errorf("plainDecimalPrefix(%q) = %v, want %v", input, n, want)
 		}
+	}
+}
+
+func TestRoundCorrectlyAgreesWithTheExactExpansion(t *testing.T) {
+	random := rand.New(rand.NewPCG(1, 2))
+	values := []float64{0.5, 1.5, 2.5, 0.125, 0.375, 1.005, 1e-7, 123.456, 9.995, 99.5, 999999.5, 0.05, 1e20, 4.35, 5e-324, 1.7976931348623157e308, 8.5, 0.000001, 1234567890123.5}
+	for i := 0; i < 20000; i++ {
+		switch i % 4 {
+		case 0:
+			values = append(values, random.Float64()*1000)
+		case 1:
+			values = append(values, float64(random.IntN(100000))/float64(int(1)<<random.IntN(12)))
+		case 2:
+			values = append(values, math.Float64frombits(random.Uint64()>>2))
+		default:
+			values = append(values, float64(random.IntN(1000000))/1000)
+		}
+	}
+	for _, n := range values {
+		if math.IsNaN(n) || math.IsInf(n, 0) || n <= 0 {
+			continue
+		}
+		for _, fixed := range []bool{true, false} {
+			for count := 0; count <= 25; count++ {
+				if !fixed && count == 0 {
+					continue
+				}
+				gotDigits, gotPoint := roundExact(n, count, fixed)
+				wantDigits, wantPoint := roundExpansion(n, count, fixed)
+				if gotDigits != wantDigits || gotPoint != wantPoint {
+					t.Fatalf("roundExact(%v, %d, %v) = %q %d, the expansion gives %q %d", n, count, fixed, gotDigits, gotPoint, wantDigits, wantPoint)
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkNumberToFixed(b *testing.B) {
+	for i := 0; b.Loop(); i++ {
+		NumberToFixed(3, float64(i)*1.1)
+	}
+}
+
+func BenchmarkNumberToPrecision(b *testing.B) {
+	for i := 0; b.Loop(); i++ {
+		NumberToPrecision(6, float64(i)*1.1)
 	}
 }
