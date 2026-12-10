@@ -72,9 +72,15 @@ func (p *program) firstCharacters(from uint32) (first asciiSet, matches bool) {
 	return first, matches
 }
 
-// walkGroups records in caps the groups of the match of s[start:end], whose
-// characters are ASCII, and reports false where the walk cannot tell them.
+// walkGroups records in caps the groups of the match of s[start:end], and
+// reports false where the walk cannot tell them or the match holds a
+// character beyond ASCII.
 func (p *program) walkGroups(s string, start int, end int, caps []int) bool {
+	for index := start; index < end; index++ {
+		if s[index] >= utf8.RuneSelf {
+			return false
+		}
+	}
 	caps[0], caps[1] = start, end
 	pc, pos := p.start, start
 	for steps := 0; steps <= len(p.instructions)*(end-start+1); steps++ {

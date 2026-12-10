@@ -29,7 +29,7 @@ type program struct {
 	numberOfCaps int
 	// starts holds the ASCII characters a match can start with, and
 	// startsAboveASCII whether one can start with anything else; a match that
-	// may be empty or start with an assertion starts anywhere.
+	// may be empty starts anywhere.
 	starts           asciiSet
 	startsAnywhere   bool
 	startsAboveASCII bool
@@ -40,6 +40,9 @@ type program struct {
 	forward    *dfa
 	backward   *dfa
 	wholeGroup bool
+	// looksAhead is whether an assertion looks at the character after a
+	// position, which a match's end then needs too.
+	looksAhead bool
 	// choices, for a one-pass pattern, tell its groups without backtracking.
 	choices []choice
 }
@@ -110,7 +113,7 @@ func newProgram(fallback *regexp.Regexp, expression string) *program {
 }
 
 // findStarts follows the instructions from the start through those that
-// consume nothing to the first that read a character.
+// consume nothing, assertions too, to the first that read a character.
 func (p *program) findStarts() {
 	seen := make([]bool, len(p.instructions))
 	pending := []uint32{p.start}
@@ -125,7 +128,7 @@ func (p *program) findStarts() {
 		switch inst.op {
 		case syntax.InstAlt:
 			pending = append(pending, inst.out, inst.arg)
-		case syntax.InstCapture, syntax.InstNop:
+		case syntax.InstCapture, syntax.InstNop, syntax.InstEmptyWidth:
 			pending = append(pending, inst.out)
 		case syntax.InstRune:
 			p.starts[0] |= inst.ascii[0]
@@ -626,11 +629,7 @@ func (p *program) addDFAs(simplified *syntax.Regexp, compiled *syntax.Prog) {
 		return
 	}
 	if !anchored {
-		reversedPattern := reversed(simplified)
-		if reversedPattern == nil {
-			return
-		}
-		reversedProgram, err := syntax.Compile(reversedPattern)
+		reversedProgram, err := syntax.Compile(reversed(simplified))
 		if err != nil {
 			return
 		}
@@ -641,31 +640,38 @@ func (p *program) addDFAs(simplified *syntax.Regexp, compiled *syntax.Prog) {
 	}
 	p.forward = forward
 	p.wholeGroup = wholeGroup(simplified) && p.fallback.NumSubexp() == 1
+	for _, inst := range compiled.Inst {
+		lookingAhead := syntax.EmptyEndText | syntax.EmptyEndLine | syntax.EmptyWordBoundary | syntax.EmptyNoWordBoundary
+		p.looksAhead = p.looksAhead || inst.Op == syntax.InstEmptyWidth && syntax.EmptyOp(inst.Arg)&lookingAhead != 0
+	}
 	p.findChoices()
 }
 
-// searchByDFA is search for ASCII text, which the dfas read a table lookup a
-// character: the forward one finds where the match ends, the backward one
-// where it starts, and the backtracker, run between the two, its groups. It
-// reports false where a dfa met a character beyond ASCII.
+// searchByDFA is search by the dfas, which read a table lookup a character:
+// the forward one finds where the match ends, the backward one where it
+// starts, and the backtracker, run between the two, its groups. It reports
+// false where the backward dfa met a byte that is not UTF-8, or the groups
+// need more positions than the backtracker's window.
 func (p *program) searchByDFA(s string, pos int, caps int, found []int) ([]int, bool) {
-	end, matched, decided := p.forward.end(s, pos)
-	if !decided {
-		return found, false
+	if p.backward != nil {
+		pos = p.nextStart(s, pos)
 	}
+	end, matched := p.forward.end(s, pos)
 	if !matched {
 		return found, true
 	}
+	if caps == 0 {
+		return append(found, 0), true
+	}
 	start := pos
 	if p.backward != nil {
+		var decided bool
 		if start, decided = p.backward.start(s, pos, end); !decided {
 			return found, false
 		}
 	}
 	found = slices.Grow(found, p.padded(caps))
 	switch {
-	case caps == 0:
-		return append(found, 0), true
 	case caps == 2 || p.wholeGroup:
 		found = append(found, start, end)
 		if caps > 2 {
@@ -689,10 +695,16 @@ func (p *program) searchByDFA(s string, pos int, caps int, found []int) ([]int, 
 	if end-start+1 > p.window() {
 		return found, false
 	}
-	st := p.state(start, end, caps)
+	// The match ends at end, so the backtracker need not read further,
+	// unless an assertion looks at what follows a position.
+	searched, limit := s[:end], end
+	if p.looksAhead {
+		searched, limit = s, min(len(s), start+p.window()-1)
+	}
+	st := p.state(start, limit, caps)
 	defer p.release(st)
 	st.caps[0] = start
-	if !p.backtrack(st, s[:end], start) {
+	if !p.backtrack(st, searched, start) {
 		return found, false
 	}
 	found = append(found, st.matchCap...)
