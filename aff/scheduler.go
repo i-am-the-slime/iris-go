@@ -45,7 +45,20 @@ func (q *opQueue) pop() *asyncOp {
 	op := q.ops[q.head]
 	q.ops[q.head] = nil
 	q.head++
+	q.compact()
 	return op
+}
+
+// compact moves the waiting steps to the front once the taken ones fill half the slice: a queue
+// that never runs empty, as under steady load where each resumed fiber queues the next step
+// before the drain takes the last one, would otherwise append to an ever longer slice.
+func (q *opQueue) compact() {
+	if q.head < 64 || q.head*2 < len(q.ops) {
+		return
+	}
+	n := copy(q.ops, q.ops[q.head:])
+	clear(q.ops[n:])
+	q.ops, q.head = q.ops[:n], 0
 }
 
 // asyncOp is one step a fiber may block on (makeAff, delay, a join). It

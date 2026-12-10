@@ -140,7 +140,7 @@ func (f *fiber) startHoldingTheLock() {
 		self := current
 		back := backChannel(self)
 		f.lender, f.lentByDrain = back, false
-		go f.main()
+		runOnWorker(f)
 		<-back
 		eventloop.Received()
 		current = self
@@ -149,7 +149,7 @@ func (f *fiber) startHoldingTheLock() {
 	back := make(chan struct{}, 1)
 	draining = true
 	f.lender, f.lentByDrain = back, true
-	go f.main()
+	runOnWorker(f)
 	<-back
 	eventloop.Received()
 	current = nil
