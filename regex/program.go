@@ -18,8 +18,9 @@ import (
 // without decoding it, tests an ASCII character against a precomputed set,
 // and skips the positions where no match can start.
 //
-// A pattern holding an instruction it does not know, or a string too long
-// for its bits, is left to regexp.
+// A pattern holding an instruction it does not know is left to regexp, and so
+// is a search of a long string where one try of the backtracker reaches
+// further than the positions its bits can mark at once.
 type program struct {
 	fallback     *regexp.Regexp
 	instructions []instruction
@@ -62,8 +63,10 @@ func (set *asciiSet) has(c byte) bool {
 }
 
 // maxVisitedBits bounds the bits of a search, one per instruction and
-// position, beyond which regexp's linear-time machine runs it instead.
-const maxVisitedBits = 1 << 23
+// position: a longer string is searched a window of positions at a time, and
+// a try that reaches past its window by regexp's linear-time machine. A
+// variable, so that tests can make the window small.
+var maxVisitedBits = 1 << 23
 
 func newProgram(fallback *regexp.Regexp, expression string) *program {
 	parsed, err := syntax.Parse(expression, syntax.Perl)
@@ -152,65 +155,74 @@ func matchesAboveASCII(inst *syntax.Inst) bool {
 }
 
 func (p *program) MatchString(s string) bool {
-	if !p.fits(s) {
+	found, decided := p.search(s, 0, 0, nil)
+	if !decided {
 		return p.fallback.MatchString(s)
 	}
-	return p.search(s, 0, 0, nil) != nil
+	return found != nil
 }
 
 func (p *program) FindStringSubmatchIndex(s string) []int {
-	if !p.fits(s) {
+	found, decided := p.search(s, 0, p.numberOfCaps, nil)
+	if !decided {
 		return p.fallback.FindStringSubmatchIndex(s)
 	}
-	return p.search(s, 0, p.numberOfCaps, nil)
+	return found
 }
 
 // findSubmatchInto is FindStringSubmatchIndex appending to into, which a
 // caller that reads the match and lets it go can keep on its stack.
 func (p *program) findSubmatchInto(s string, into []int) []int {
-	if !p.fits(s) {
+	found, decided := p.search(s, 0, p.numberOfCaps, into)
+	if !decided {
 		return p.fallback.FindStringSubmatchIndex(s)
 	}
-	if found := p.search(s, 0, p.numberOfCaps, into); len(found) > 0 {
+	if len(found) > 0 {
 		return found
 	}
 	return nil
 }
 
 func (p *program) FindAllStringIndex(s string, n int) [][]int {
-	if !p.fits(s) {
-		return p.fallback.FindAllStringIndex(s, n)
+	if matches, decided := p.all(s, n, 2); decided {
+		return matches
 	}
-	return p.all(s, n, 2)
+	return p.fallback.FindAllStringIndex(s, n)
 }
 
 func (p *program) FindAllStringSubmatchIndex(s string, n int) [][]int {
-	if !p.fits(s) {
-		return p.fallback.FindAllStringSubmatchIndex(s, n)
+	if matches, decided := p.all(s, n, p.numberOfCaps); decided {
+		return matches
 	}
-	return p.all(s, n, p.numberOfCaps)
+	return p.fallback.FindAllStringSubmatchIndex(s, n)
 }
 
 func (p *program) NumSubexp() int              { return p.fallback.NumSubexp() }
 func (p *program) SubexpNames() []string       { return p.fallback.SubexpNames() }
 func (p *program) SubexpIndex(name string) int { return p.fallback.SubexpIndex(name) }
 
-func (p *program) fits(s string) bool {
-	return (len(s)+1)*len(p.instructions) <= maxVisitedBits
+// window is how many positions the backtracker's bits mark at once: a string
+// that has more is searched with the window moved along it (search).
+func (p *program) window() int {
+	return max(1, maxVisitedBits/len(p.instructions)-1)
 }
 
 // all is regexp's loop over successive matches: an empty match right after
 // the previous match is dropped, and the search moves on a character past
-// every empty match. The matches share one backing array.
-func (p *program) all(s string, n int, caps int) [][]int {
+// every empty match. The matches share one backing array. It reports false
+// where a search of a long string was left undecided.
+func (p *program) all(s string, n int, caps int) ([][]int, bool) {
 	if n == 0 {
-		return nil
+		return nil, true
 	}
 	var flat []int
 	var ends []int
 	for pos, previousEnd := 0, -1; pos <= len(s); {
 		before := len(flat)
-		flat = p.search(s, pos, caps, flat)
+		var decided bool
+		if flat, decided = p.search(s, pos, caps, flat); !decided {
+			return nil, false
+		}
 		if len(flat) == before {
 			break
 		}
@@ -239,7 +251,7 @@ func (p *program) all(s string, n int, caps int) [][]int {
 		}
 	}
 	if len(ends) == 0 {
-		return nil
+		return nil, true
 	}
 	matches := make([][]int, len(ends))
 	start := 0
@@ -247,7 +259,7 @@ func (p *program) all(s string, n int, caps int) [][]int {
 		matches[index] = flat[start:end:end]
 		start = end
 	}
-	return matches
+	return matches, true
 }
 
 type job struct {
@@ -257,8 +269,16 @@ type job struct {
 }
 
 type state struct {
-	jobs     []job
-	visited  []uint64
+	jobs    []job
+	visited []uint64
+	// The bits mark the positions from base to limit, a window that a search
+	// of a long string moves along it. A search between a dfa's start and end
+	// marks only the positions of its match.
+	base  int
+	limit int
+	// overflow is whether a backtrack reached past the window, which leaves
+	// the search undecided.
+	overflow bool
 	lowest   int
 	highest  int
 	stride   int
@@ -268,21 +288,30 @@ type state struct {
 
 // search appends to found the leftmost match at or after pos, its whole
 // span and the spans of its groups, padded with -1 to every group of the
-// pattern, or appends nothing.
-func (p *program) search(s string, pos int, caps int, found []int) []int {
+// pattern, or appends nothing. It reports false, undecided, where one try of
+// the backtracker reached further than its window of positions, which only a
+// string longer than the window can make it do.
+//
+// The bits mark the positions of a window that starts where the search does,
+// and the window moves on to the next start once that is half way through it.
+// The bits only spare the backtracker trying an instruction at a position
+// again, which fails again wherever it was first tried from, so forgetting
+// the bits of the positions behind changes no match.
+func (p *program) search(s string, pos int, caps int, found []int) ([]int, bool) {
 	if p.condition == ^syntax.EmptyOp(0) {
-		return found
+		return found, true
 	}
 	anchored := p.condition&syntax.EmptyBeginText != 0
 	if anchored && pos != 0 {
-		return found
+		return found, true
 	}
 	if p.forward != nil {
 		if searched, decided := p.searchByDFA(s, pos, caps, found); decided {
-			return searched
+			return searched, true
 		}
 	}
-	st := p.state(len(s), caps)
+	window := p.window()
+	st := p.state(pos, min(len(s), pos+window-1), caps)
 	defer p.release(st)
 	matched := false
 	if anchored {
@@ -293,11 +322,17 @@ func (p *program) search(s string, pos int, caps int, found []int) []int {
 	} else {
 		for pos <= len(s) {
 			pos = p.nextStart(s, pos)
+			if pos-st.base > window/2 {
+				st.move(pos, min(len(s), pos+window-1))
+			}
 			if len(st.caps) > 0 {
 				st.caps[0] = pos
 			}
 			if p.backtrack(st, s, pos) {
 				matched = true
+				break
+			}
+			if st.overflow {
 				break
 			}
 			_, width := step(s, pos)
@@ -308,16 +343,16 @@ func (p *program) search(s string, pos int, caps int, found []int) []int {
 		}
 	}
 	if !matched {
-		return found
+		return found, !st.overflow
 	}
 	if caps == 0 {
-		return append(found, 0)
+		return append(found, 0), true
 	}
 	found = append(found, st.matchCap...)
 	for range p.padded(caps) - len(st.matchCap) {
 		found = append(found, -1)
 	}
-	return found
+	return found, true
 }
 
 // padded is the length of a match found with caps positions: a whole
@@ -350,13 +385,14 @@ func (p *program) nextStart(s string, pos int) int {
 	return pos
 }
 
-func (p *program) state(length int, caps int) *state {
+func (p *program) state(base int, limit int, caps int) *state {
 	st, _ := p.states.Get().(*state)
 	if st == nil {
 		st = &state{}
 	}
 	st.stride = len(p.instructions)
-	words := ((length+1)*st.stride + 63) / 64
+	st.base, st.limit, st.overflow = base, limit, false
+	words := ((limit-base+1)*st.stride + 63) / 64
 	if len(st.visited) < words {
 		st.visited = make([]uint64, words)
 	}
@@ -378,6 +414,16 @@ func resetCaps(caps []int, length int) []int {
 	return caps
 }
 
+// move clears the bits the searches so far set and moves the window to the
+// positions from base to limit.
+func (st *state) move(base int, limit int) {
+	if st.highest >= st.lowest {
+		clear(st.visited[st.lowest : st.highest+1])
+	}
+	st.lowest, st.highest = len(st.visited), -1
+	st.base, st.limit = base, limit
+}
+
 func (p *program) release(st *state) {
 	if st.highest >= st.lowest {
 		clear(st.visited[st.lowest : st.highest+1])
@@ -386,7 +432,11 @@ func (p *program) release(st *state) {
 }
 
 func (st *state) shouldVisit(pc uint32, pos int) bool {
-	bit := pos*st.stride + int(pc)
+	if pos > st.limit {
+		st.overflow = true
+		return false
+	}
+	bit := (pos-st.base)*st.stride + int(pc)
 	word := bit / 64
 	mask := uint64(1) << (bit % 64)
 	if st.visited[word]&mask != 0 {
@@ -408,6 +458,9 @@ func (p *program) push(st *state, pc uint32, pos int, arg bool) {
 func (p *program) backtrack(st *state, s string, startPos int) bool {
 	p.push(st, p.start, startPos, false)
 	for len(st.jobs) > 0 {
+		if st.overflow {
+			return false
+		}
 		last := len(st.jobs) - 1
 		pc, pos, arg := st.jobs[last].pc, st.jobs[last].pos, st.jobs[last].arg
 		st.jobs = st.jobs[:last]
@@ -516,6 +569,44 @@ func step(s string, pos int) (rune, int) {
 }
 
 func context(s string, pos int) syntax.EmptyOp {
+	before, after := endOfASCII, endOfASCII
+	if uint(pos-1) < uint(len(s)) {
+		if before = int(s[pos-1]); before >= utf8.RuneSelf {
+			return decodedContext(s, pos)
+		}
+	}
+	if uint(pos) < uint(len(s)) {
+		if after = int(s[pos]); after >= utf8.RuneSelf {
+			return decodedContext(s, pos)
+		}
+	}
+	return asciiContexts[before][after]
+}
+
+// endOfASCII stands for the end of the text in asciiContexts: the index after
+// the ASCII characters, which a byte of the text never stands for, as context
+// decodes a byte beyond ASCII instead.
+const endOfASCII = utf8.RuneSelf
+
+// asciiContexts is the context between two ASCII characters, or an ASCII
+// character and an end of the text, which the backtracker asks for at every
+// position a `\b` or `^` is tried at, without decoding either.
+var asciiContexts = func() (contexts [utf8.RuneSelf + 1][utf8.RuneSelf + 1]syntax.EmptyOp) {
+	asRune := func(c int) rune {
+		if c == endOfASCII {
+			return endOfText
+		}
+		return rune(c)
+	}
+	for before := range utf8.RuneSelf + 1 {
+		for after := range utf8.RuneSelf + 1 {
+			contexts[before][after] = syntax.EmptyOpContext(asRune(before), asRune(after))
+		}
+	}
+	return contexts
+}()
+
+func decodedContext(s string, pos int) syntax.EmptyOp {
 	before, after := endOfText, endOfText
 	if uint(pos-1) < uint(len(s)) {
 		before, _ = utf8.DecodeLastRuneInString(s[:pos])
@@ -595,7 +686,10 @@ func (p *program) searchByDFA(s string, pos int, caps int, found []int) ([]int, 
 		}
 		found = found[:before]
 	}
-	st := p.state(end, caps)
+	if end-start+1 > p.window() {
+		return found, false
+	}
+	st := p.state(start, end, caps)
 	defer p.release(st)
 	st.caps[0] = start
 	if !p.backtrack(st, s[:end], start) {
